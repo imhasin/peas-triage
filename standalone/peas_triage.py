@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""
+peas_triage.py - triage/reader for saved linPEAS / winPEAS output.  stdlib only.
+
+Reads a saved PEAS log (raw ANSI/text, or peas2json JSON), groups every line by
+privesc category, ranks by severity, annotates why it matters + where to go next.
+
+NO-DATA-LOSS GUARANTEE
+  Levels 1-3 are FILTER VIEWS over the full parsed log. Nothing is deleted:
+    * every input line is parsed into exactly one section (checked at runtime)
+    * level 4 / -a prints every single line (checked by a render round-trip)
+    * the footer always says how many lines are hidden, where, and how to see them
+    * --dump-hidden FILE writes every hidden line (with original line numbers)
+"""
+import argparse, collections, json, os, re, sys
+
+__version__ = "1.0"
+
+# ----------------------------------------------------------------------------
+# constants
+# ----------------------------------------------------------------------------
+SEV_NAME = {3: "CRIT", 2: "HIGH", 1: "MED", 0: "INFO"}
+LEVEL_MIN = {1: 3, 2: 2, 3: 1, 4: 0}
+LEVEL_DESC = {1: "QUICK WINS (linPEAS red-on-yellow + curated rules, noise removed)",
+              2: "LEADS: quick wins + plain-red / rule hits",
+              3: "LEADS + yellow / weak hits",
+              4: "EVERYTHING (every line of the input)"}
+# priority = how often each path wins OSCP-style boxes (quick wins first, kernel last)
+CAT_ORDER = ["Sudo", "SUID/SGID", "Credentials", "Cron/Tasks", "Writable/Perms", "Capabilities",
+             "Containers/Cloud", "Users/Groups", "Services", "Mounts/NFS", "Token Privileges", "Policy/Registry",
+             "Network", "OS/Kernel/Exploits", "Processes/Software", "Files", "Uncategorized"]
+CAT_ORDER_WIN = ["Token Privileges", "Services", "Credentials", "Policy/Registry", "Writable/Perms", "Cron/Tasks",
+                 "Users/Groups", "Containers/Cloud", "Network", "OS/Kernel/Exploits", "Sudo", "SUID/SGID", "Capabilities",
+                 "Mounts/NFS", "Processes/Software", "Files", "Uncategorized"]
+CHECK_NAMES = {"Sudo": "sudo -l rights", "SUID/SGID": "SUID/SGID + GTFOBins", "Credentials": "creds / keys / hashes",
+               "Cron/Tasks": "cron / scheduled tasks", "Writable/Perms": "writable files / PATH / passwd",
+               "Capabilities": "file capabilities", "Containers/Cloud": "docker/lxd groups, container, cloud creds",
+               "Users/Groups": "group membership", "Services": "services / systemd / unquoted paths",
+               "Mounts/NFS": "NFS no_root_squash", "Token Privileges": "token privileges (potatoes)",
+               "Policy/Registry": "AlwaysInstallElevated / UAC", "Network": "internal-only ports (pivot)",
+               "OS/Kernel/Exploits": "kernel / sudo CVEs (last resort)"}
+
+ANSI_ANY = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Za-z0-9]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
+SGR = re.compile(r"\x1b\[([0-9;]*)m")
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+HDR_RE = re.compile(r"^\s*[╔É][═Í]{2,}[╣¹]\s*(.*?)\s*$")
+CHAP_RE = re.compile(r"^\s*[═Í]{3,}[╣¹]\s*(.+?)\s*[╠Ì]\s*[═Í]{3,}\s*$")
+BOXTOP_RE = re.compile(r"^\s*╔═{3,}╗\s*$")
+NEG_RE = re.compile(r"(?i)\bnot vulnerable\b|\bnot affected\b|\bnot found\b|is not in the known|not in the known [^\n]*range|\.{3,}\s*(?:no|none|false)\s*$")
+NOISE_RE = re.compile(r"(?i)/(?:etc/ssl/certs|etc/pki|usr/share/ca-certificates)/|snakeoil|dont compress|\.bash_history\s*->\s*/dev/null|sed -E s,socat")
+STD_CAP_RE = re.compile(r"/(?:snap-confine|ping6?|mtr-packet\d*|gnome-keyring-daemon|newuidmap|newgidmap|gst-ptp-helper|traceroute\S*|systemd-detect-virt|arping|clockdiff|tracepath)\b")
+CAPSET_RE = re.compile(r"^\s*Cap(?:Inh|Prm|Eff|Bnd|Amb):")
+TITLE_RE = re.compile(r"^\s*═+╣")
+LINK_RE = re.compile(r"^\s*╚")
+KWNOISE_SEC = re.compile(r"(?i)active ports|network traffic analysis|cleaned processes|\bprocesses\b|listening")
+LEGEND_RE = re.compile(r"^\s*(?:LEGEND:|RED/YELLOW:|RED:|LightCyan:|Blue:|Green:|LightMagenta:|Yellow:)", re.I)
+
+# ----------------------------------------------------------------------------
+# line analysis (ANSI -> severity)
+# ----------------------------------------------------------------------------
+def _apply_sgr(params, fg, bg):
+    ps = [int(p) if p else 0 for p in params.split(";")]
+    i = 0
+    while i < len(ps):
+        p = ps[i]
+        if p == 0: fg = bg = None
+        elif p == 39: fg = None
+        elif p == 49: bg = None
+        elif 30 <= p <= 37 or 90 <= p <= 97: fg = p
+        elif 40 <= p <= 47 or 100 <= p <= 107: bg = p
+        elif p in (38, 48):
+            kind = ps[i + 1] if i + 1 < len(ps) else 0
+            i += 2 if kind == 5 else 4 if kind == 2 else 0
+            if p == 38: fg = "x"
+            else: bg = "x"
+        i += 1
+    return fg, bg
+
+def _seg_sev(fg, bg):
+    if bg in (43, 103) and fg in (31, 91): return 3        # linPEAS RED/YELLOW = 95% PE vector
+    if bg in (41, 101): return 2
+    if fg in (31, 91): return 2                            # RED = take a look
+    if fg in (33, 93): return 1                            # YELLOW
+    return 0
+
+def analyze(raw):
+    """-> (clean_text, color_sev, highlighted_fragments, has_ansi)"""
+    fg = bg = None; sev = 0; hl = []; last = 0; out = []; has = False
+    def seg(s):
+        nonlocal sev
+        if not s: return
+        out.append(s)
+        v = _seg_sev(fg, bg)
+        if v and s.strip():
+            sev = max(sev, v)
+            if v >= 2: hl.append(s.strip())
+    for m in ANSI_ANY.finditer(raw):
+        has = True
+        seg(raw[last:m.start()]); last = m.end()
+        sm = SGR.fullmatch(m.group(0))
+        if sm: fg, bg = _apply_sgr(sm.group(1), fg, bg)
+    seg(raw[last:])
+    clean = CTRL.sub("", "".join(out))
+    return clean, sev, hl, has
+
+def safe_raw(raw):
+    """keep SGR colour codes only; drop every other escape / control char (terminal-injection safe)"""
+    parts = []; last = 0
+    for m in ANSI_ANY.finditer(raw):
+        parts.append(CTRL.sub("", raw[last:m.start()])); last = m.end()
+        if SGR.fullmatch(m.group(0)): parts.append(m.group(0))
+    parts.append(CTRL.sub("", raw[last:]))
+    return "".join(parts)
+
+# ----------------------------------------------------------------------------
+# knowledge: GTFOBins-ish sets, rules
+# ----------------------------------------------------------------------------
+GTFO = set("""ash awk base32 base64 bash busybox cat chmod chown cp csh curl cut dash date dd diff docker ed emacs env
+expand expect file find flock fold gawk gdb gimp grep gtester hexdump highlight iconv ionice ip jjs jq ksh ld.so less
+logsave lua make more mv nano nice nl node nohup nmap od openssl perl pg php pico python python2 python3 readelf rlwrap
+rpm rsync ruby run-parts rvim scp sed setarch sh shuf socat sort sqlite3 ssh start-stop-daemon stdbuf strace strings tac
+tail tar taskset tclsh tee time timeout unexpand uniq unshare vi vim watch wget xargs xxd xz zip zsh systemctl mysql
+aria2c arp bridge capsh column comm cpulimit dig dmsetup eqn gcc head hping3 join kubectl ltrace lwp-download mawk
+mosquitto nawk nc ncat pr ptx restic setfacl soelim split ssh-keygen tbl tftp troff unzip update-alternatives uudecode
+uuencode view wc xmodmap zsoelim man apt apt-get pip pip3 git ftp journalctl dpkg service tmux screen mount tcpdump wall
+su script borg composer ansible-playbook puppet rake irb pry ghc gem lftp nsenter php7 php8 psql sftp smbclient""".split())
+
+STD_SUID = set("""passwd su sudo mount umount chsh chfn newgrp gpasswd fusermount fusermount3 ping ping6 unix_chkpwd
+chage expiry wall write crontab at ssh-agent dotlockfile mount.nfs mount.cifs umount.nfs Xorg Xorg.wrap
+ssh-keysign pppd traceroute6.iputils mtr-packet snap-confine polkit-agent-helper-1 dbus-daemon-launch-helper
+vmware-user-suid-wrapper chrome-sandbox pam_timestamp_check unix_update staprun userhelper newuidmap newgidmap
+bwrap sudoedit ntfs-3g exim4 procmail lockfile ssh-agent""".split())
+STD_DIRS = ("/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/usr/lib/", "/lib/", "/usr/libexec/", "/usr/lib64/")
+SUID_RE = re.compile(r"-[r-][w-][sS][r-][w-][xsS-][r-][w-][xtT-]")
+SGID_RE = re.compile(r"-[r-][w-][xsS-][r-][w-][sS][r-][w-][xtT-]")
+
+CRED_FILES = (r"(?:\.git-credentials|\.netrc|\.htpasswd|wp-config\.php|\.pgpass|\.my\.cnf|\.aws/credentials|"
+              r"\.docker/config\.json|settings\.py|database\.yml|\.env\b|credentials\.(?:xml|json|ya?ml)|"
+              r"\.vnc/passwd|config\.inc\.php|configuration\.php|LocalSettings\.php|passwd[-.]?(?:bak|old|backup)|shadow[-.]?(?:bak|old|backup))")
+WIN_FILES = (r"(?:unattend(?:ed)?\.xml|sysprep\.(?:xml|inf)|\bweb\.config|SiteList\.xml|\bgroups\.xml|services\.xml|"
+             r"scheduledtasks\.xml|printers\.xml|datasources\.xml|ConsoleHost_history|\.kdbx|\.rdp\b|ultravnc\.ini|"
+             r"\.ppk|\.pfx|\.p12|\\\.ssh\\|putty|winscp|filezilla|mremoteng|confCons\.xml|keepass|logins\.json|"
+             r"key[34]\.db|Login Data|appcmd|vault\.vcrd|passwords?\.(?:txt|xlsx?|docx?|csv))")
+
+# (id, os, cat, sev, regex, why, hint, ref, sec_regex, sev_in_sec)
+R = []
+def rule(id, os_, cat, sev, rx, why, hint="", ref="", sec=None, sev_sec=None):
+    R.append(dict(id=id, os=os_, cat=cat, sev=sev, rx=re.compile(rx), why=why, hint=hint, ref=ref,
+                  sec=re.compile(sec, re.I) if sec else None, sev_sec=sev_sec))
+
+# ---- Linux
+rule("sudo-nopasswd", "linux", "Sudo", 3, r"NOPASSWD", "sudo rule that needs no password",
+     "match each allowed binary on GTFOBins (sudo); check if the script/dir is writable", "18.4")
+rule("sudo-all", "linux", "Sudo", 3, r"\(\s*(?:ALL|root)\s*(?::\s*(?:ALL|root)\s*)?\)\s*(?:(?:NOPASSWD|PASSWD|SETENV):\s*)*ALL\s*$",
+     "unrestricted sudo", "sudo -i / sudo su (password needed unless NOPASSWD)", "18.4")
+rule("sudo-neg-root", "linux", "Sudo", 3, r"\(ALL\s*,\s*!root\)", "runas !root bypass (CVE-2019-14287)", "sudo -u#-1 /bin/bash", "18.4")
+rule("sudo-env", "linux", "Sudo", 3, r"env_keep[^\n]*(?:LD_PRELOAD|LD_LIBRARY_PATH|PYTHONPATH|PERL5LIB)|\bSETENV\b",
+     "env var survives sudo -> library/path injection", "LD_PRELOAD=./x.so sudo <allowed cmd>  (x.so: _init(){setuid(0);system(\"/bin/sh\");})", "18.4")
+rule("sudo-wild", "linux", "Sudo", 2, r"\(\s*\w+\s*(?::\s*\w+)?\s*\)\s*(?:\w+:\s*)*/\S+[^\n]*\*",
+     "wildcard in an allowed sudo command", "argument injection via the * (extra flags / path tricks)", "18.4")
+rule("sudo-version", "linux", "Sudo", 1, r"(?i)^\s*sudo\s+version",
+     "sudo version fingerprint", "Baron Samedit CVE-2021-3156 (1.8.2-1.8.31p2, 1.9.0-1.9.5p1); sudoedit CVE-2023-22809 (<1.9.12p2); chroot CVE-2025-32463 (1.9.14-1.9.17)", "18.4")
+rule("kernel-exploits", "any", "OS/Kernel/Exploits", 3,
+     r"(?i)pwnkit|dirty ?pipe|dirty ?cow|baron samedit|CVE-2021-4034|CVE-2022-0847|CVE-2016-5195|CVE-2021-3156|CVE-2022-2588|CVE-2023-0386|looney tunables|CVE-2023-4911|PrintNightmare|CVE-2021-1675|CVE-2021-36934|HiveNightmare|SeriousSAM|ZeroLogon|CVE-2020-1472|noPac|CVE-2021-42278",
+     "named, well-known local privesc CVE", "verify version range first; use PoC from searchsploit/GitHub; kernel exploits are last resort (can crash box)")
+rule("likely-vuln", "any", "OS/Kernel/Exploits", 3, r"\bLIKELY VULNERABLE\b", "linPEAS says LIKELY VULNERABLE (kernel/package CVE)",
+     "last resort: confirm version + prerequisites (modules, userns), find PoC, test on a snapshot - kernel exploits can crash the box")
+rule("cve-any", "any", "OS/Kernel/Exploits", 2, r"\bCVE-\d{4}-\d{4,7}\b|\bMS\d{2}-\d{3}\b", "CVE / MS bulletin referenced", "confirm the version is really in range")
+rule("les-hit", "linux", "OS/Kernel/Exploits", 3, r"^\s*\[\+\]\s*\[CVE-\d{4}-\d+\]", "linux-exploit-suggester hit", "check Reqs/Download URL lines")
+rule("kernel-line", "linux", "OS/Kernel/Exploits", 1, r"(?i)\blinux version\s+\d", "kernel / distro fingerprint", "searchsploit linux kernel <ver>; LES")
+rule("caps", "linux", "Capabilities", 3, r"(?i)^\s*/\S+.*(?:=|\s)cap_(?:setuid|setgid|dac_override|dac_read_search|sys_admin|sys_ptrace|sys_module|chown|fowner)\b[^\n]*?[=+][eip]*e",
+     "binary with a dangerous file capability (getcap, effective flag set)", "e.g. python3 -c 'import os;os.setuid(0);os.system(\"/bin/sh\")' for cap_setuid; GTFOBins -> Capabilities", "18.5")
+rule("cmdline-creds", "any", "Credentials", 3, r"(?i)sshpass\s+-p\s*\S+|mysql\b[^\n]*\s-p\S+|--password[= ]\S+|curl\b[^\n]*\s-u\s*\S+:\S+|smbclient\b[^\n]*%\S+|net use\b[^\n]*/user:|echo\s+\S+\s*\|\s*(?:sudo -S|su\b)|psexec\S*\s[^\n]*-p\s*\S+",
+     "password on a command line (cron / process / history)", "reuse it: su <user>, ssh <user>@host, root, other services; check who the cron runs as", "18.2")
+rule("aws-iam", "any", "Containers/Cloud", 3, r"\"(?:AccessKeyId|SecretAccessKey|Token)\"\s*:\s*\"", "temporary cloud IAM credentials from metadata",
+     "export AWS_ACCESS_KEY_ID/SECRET/SESSION_TOKEN; aws sts get-caller-identity; enumerate S3/IAM (expires soon)")
+rule("sudo-chroot", "linux", "Sudo", 3, r"(?i)CVE-2025-32463\s+upstream candidate|CVE-2021-3156\s+upstream candidate", "sudo version inside a local-root CVE range (default config, no sudoers rule needed)",
+     "check exact version (sudo -V); chroot bug: sudo -R <dir> with fake nsswitch.conf + malicious libnss; Baron Samedit: sudoedit -s", "18.4", sec="sudo")
+rule("yes-answer", "linux", "Writable/Perms", 3, r"(?i)(?:writable|can i|container|docker|sudo|passwordless|nopasswd|privileged).*\.{3,}\s*(?:yes|true)\b",
+     "a linPEAS yes/no check came back YES", "read that sub-check's section")
+rule("cron-wild", "any", "Cron/Tasks", 2, r"(?i)\b(?:tar|rsync|chown|chmod|zip|7z)\b[^#\n]*\s\*", "wildcard in scheduled command",
+     "create files named like flags: --checkpoint=1 / --checkpoint-action=exec=sh x.sh", "18.2")
+rule("cron-userdir", "any", "Cron/Tasks", 2, r"(?i)(?:^|\s)(?:/tmp|/dev/shm|/var/tmp|/home/\S+|/var/www/\S*|/opt/\S*)/\S+\.(?:sh|py|pl|rb)\b",
+     "scheduled job runs script from a commonly writable location", "ls -l the script + parent dir; append reverse shell; confirm with pspy", "18.2", sec=r"cron|timer|systemd")
+rule("cron-line", "linux", "Cron/Tasks", 1, r"^\s*[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+\S", "cron entry", "who runs it, what path (relative? writable? PATH hijack?)", "18.2", sec="cron")
+rule("writable-generic", "any", "Writable/Perms", 1, r"(?i)\bwritable\b|\bwriteable\b|world[- ]writable|you (?:can|have) write", "something is writable", "who consumes it with higher privilege?")
+rule("writable-crit-file", "linux", "Writable/Perms", 3, r"-[r-][w-][x-][r-][w-][x-][r-]w[x-]\s.*?/etc/(?:passwd|shadow|sudoers|crontab|ld\.so\.preload|cron\.d/\S*|sudoers\.d/\S*)",
+     "world-writable critical /etc file", "passwd: add uid 0 user (openssl passwd -1); sudoers: add NOPASSWD", "18.5")
+rule("shadow-readable", "linux", "Credentials", 3, r"-[r-][w-][x-][r-][w-][x-]r[w-][x-]\s.*?\s/etc/shadow\b", "/etc/shadow world-readable", "unshadow + john/hashcat -m 1800", "18.5")
+rule("sysd-writable", "linux", "Services", 3, r"(?i)(?:writable|writeable).*?\.(?:service|timer|socket)\b|\.(?:service|timer|socket)\b.*?(?:writable|writeable)",
+     "writable systemd unit", "edit ExecStart -> payload; systemctl daemon-reload + restart if allowed, else wait for reboot/timer", "18.2")
+rule("path-writable", "linux", "Writable/Perms", 2, r"(?i)(?:writable|writeable).*\bPATH\b|\bPATH\b.*(?:writable|writeable)|PATH=[^\n]*(?:^|[=:])(?:\.|)(?::|$)",
+     "writable / dot / empty entry in PATH", "drop a same-named binary ahead of the real one used by a root script/SUID", "18.3")
+rule("hash", "any", "Credentials", 3, r"\$(?:1|2[abxy]|5|6|y)\$[./A-Za-z0-9$,=]{20,}", "password hash", "john / hashcat (-m 1800 sha512crypt, 500 md5crypt, 3200 bcrypt, 1500 des)", "18.5")
+rule("passwd-hash", "linux", "Credentials", 3, r"^[a-z_][\w.-]*:(?!x:|\*:|!:|!!:|:)[^:\s]{8,}:\d+:\d+:", "hash stored inside /etc/passwd (or shadow line)", "crack it, or just overwrite if writable", "18.5")
+rule("privkey", "any", "Credentials", 3, r"-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED )?PRIVATE KEY-----", "private key material", "chmod 600; ssh -i; ssh2john if encrypted; try on every user/host", "18.5")
+rule("ssh-files", "linux", "Credentials", 2, r"(?i)\b(?:id_(?:rsa|dsa|ecdsa|ed25519)|authorized_keys)\b|\.pem\b|\.ppk\b|\.kdbx\b", "ssh keys / key stores", "readable id_rsa of another user? writable authorized_keys?", "18.5")
+rule("cred-files", "linux", "Credentials", 2, r"(?i)" + CRED_FILES, "known credential-bearing file", "cat it; reuse creds for su/ssh/db", "18.5")
+rule("pass-assign", "any", "Credentials", 1, r"(?i)(?:pass(?:word|wd)?|pwd|secret|api[_-]?key|token|auth[_-]?key)\s*[\"']?\s*[=:]\s*[\"']?[^\s\"',;]{3,}", "password-ish assignment", "try on su/ssh/services; spray against other users")
+rule("url-creds", "any", "Credentials", 2, r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[\w.-]+", "credentials embedded in URL", "reuse against the host and others")
+rule("aws", "any", "Credentials", 3, r"\bAKIA[0-9A-Z]{16}\b|aws_secret_access_key", "AWS key material", "aws sts get-caller-identity")
+rule("history", "linux", "Credentials", 1, r"(?i)\.(?:bash|zsh|mysql|psql|python|sh)_history|\.lesshst|\.viminfo", "shell/db history file", "grep -i 'pass\\|-p ' it", "18.5")
+rule("grp-docker", "linux", "Containers/Cloud", 3, r"uid=\d+\([^)]*\).*groups=.*\b(?:docker|lxd|lxc|disk)\b", "member of root-equivalent group (docker/lxd/disk)",
+     "docker run -v /:/mnt --rm -it alpine chroot /mnt sh ; lxd image import ; debugfs for disk", sec=r"my user|basic information|current user")
+rule("grp-priv", "linux", "Users/Groups", 2, r"uid=\d+\((?!root\))[^)]*\).*groups=.*\b(?:sudo|wheel|adm|shadow|staff|root)\b", "privileged group membership", "sudo with found creds; adm = read logs; shadow = read hashes", sec=r"my user|basic information|current user")
+rule("docker-sock", "linux", "Containers/Cloud", 2, r"(?i)docker\.sock", "docker socket", "writable/group-accessible? -> docker -H unix:///var/run/docker.sock run -v /:/mnt ...")
+rule("priv-container", "linux", "Containers/Cloud", 3, r"(?i)CapEff:\s*0000003fffffffff|CapEff:\s*000001ffffffffff|privileged\s*(?:container)?\s*[:=]?\s*(?:true|yes)", "privileged container", "mount host disk / cgroup release_agent escape")
+rule("container", "linux", "Containers/Cloud", 1, r"(?i)(?:you are|this is|inside)\s+(?:a\s+)?(?:docker|container|lxc|kubernetes)|/\.dockerenv", "container context", "escape vs. host privesc - decide which you need")
+rule("cloud-meta", "linux", "Containers/Cloud", 1, r"(?i)169\.254\.169\.254|metadata\.google|gcloud\b", "cloud metadata / tooling present", "curl metadata endpoint for role creds")
+rule("nfs-norootsquash", "linux", "Mounts/NFS", 3, r"no_root_squash", "NFS export with no_root_squash", "mount from attacker as root; drop SUID bash / binary", "18.3")
+rule("sshd-rootlogin", "linux", "Users/Groups", 1, r"(?i)^\s*PermitRootLogin\s+(?:yes|without-password|prohibit-password)", "root ssh login possible", "reuse root creds / keys")
+
+# ---- Windows
+rule("tok-impersonate", "windows", "Token Privileges", 3, r"\b(?:SeImpersonatePrivilege|SeAssignPrimaryTokenPrivilege)\b", "impersonation privilege (listed Disabled is still usable)",
+     "potato family: PrintSpoofer / GodPotato / JuicyPotatoNG / SigmaPotato; pick by OS build", "17.4")
+rule("tok-backup", "windows", "Token Privileges", 3, r"\b(?:SeBackupPrivilege|SeRestorePrivilege)\b", "bypasses file ACLs",
+     "reg save HKLM\\SAM / SYSTEM -> secretsdump; robocopy /b; diskshadow for ntds.dit on DC", "17.4")
+rule("tok-other", "windows", "Token Privileges", 3, r"\b(?:SeDebugPrivilege|SeTakeOwnershipPrivilege|SeLoadDriverPrivilege|SeTcbPrivilege|SeCreateTokenPrivilege)\b",
+     "powerful token privilege", "Debug: dump LSASS / inject SYSTEM proc; TakeOwnership: takeown+icacls; LoadDriver: Capcom.sys / EoPLoadDriver", "17.4")
+rule("tok-vol", "windows", "Token Privileges", 2, r"\bSeManageVolumePrivilege\b", "SeManageVolume", "SeManageVolumeExploit -> write under System32")
+rule("grp-win", "windows", "Users/Groups", 1, r"(?i)\b(?:Backup Operators|Server Operators|Account Operators|Print Operators|DnsAdmins|Hyper-V Administrators|Event Log Readers|Group Policy Creator Owners|Domain Admins|Enterprise Admins|Remote Management Users)\b",
+     "interesting group name", "Backup Ops->SAM/NTDS; Server/Print Ops->service/driver abuse; DnsAdmins->dll load on DC", "17.4")
+rule("aie", "windows", "Policy/Registry", 3, r"(?i)AlwaysInstallElevated[^\n]*?(?:\b1\b|0x0*1\b|enabled|true)", "AlwaysInstallElevated on -> any .msi runs as SYSTEM",
+     "msfvenom -f msi / msiexec /quiet /qn /i x.msi (need BOTH HKLM and HKCU = 1)", "17.3")
+rule("unquoted", "windows", "Services", 3, r"(?i)No quotes and Space detected|unquoted service path", "unquoted service path",
+     "write perms on any space-split prefix dir? drop C:\\Program.exe etc.; needs service (re)start", "17.2")
+rule("win-weakperm", "windows", "Writable/Perms", 2,
+     r"[\[(](?:AllAccess|FullControl|GenericAll|GenericWrite|WriteData(?:/CreateFiles)?|AppendData(?:/CreateDirectories)?|WriteDAC|WriteOwner|ChangeConfig|Modify|ChangePermissions|TakeOwnership|Write|Delete)[^\])]*[\])]",
+     "low-priv principal has write-ish rights", "who executes/loads this with higher privilege? service bin/registry, task, autorun, PATH dir", "17.2",
+     sec=r"service|binary|path|dll|registry|task|autorun|application", sev_sec=3)
+rule("win-dll", "windows", "Services", 3, r"(?i)Possible DLL Hijack|DLL Hijacking", "DLL hijack candidate", "Procmon NAME NOT FOUND for the dll; plant in writable dir early in search order", "17.2")
+rule("win-canrestart", "windows", "Services", 2, r"(?i)\b(?:CanRestart|Can restart|CanStart)\s*[:=]?\s*True", "you can (re)start the service", "pair with writable binary/config; sc stop/start", "17.2")
+rule("autologon-pw", "windows", "Credentials", 3, r"(?i)DefaultPassword\s*[:=]\s*[^\s]+", "plaintext autologon password", "runas / winrm / psexec with it")
+rule("autologon", "windows", "Credentials", 1, r"(?i)AutoAdminLogon|DefaultUserName|DefaultDomainName", "autologon config", "check DefaultPassword value")
+rule("credman", "windows", "Credentials", 2, r"(?i)Target:\s*(?:Domain|LegacyGeneric):", "stored credential (cmdkey)", "runas /savecred /user:<u> cmd.exe", "17.1")
+rule("win-credfiles", "windows", "Credentials", 2, r"(?i)" + WIN_FILES, "credential-bearing file/app", "read it; decrypt (e.g. gpp-decrypt for cpassword)")
+rule("cpassword", "windows", "Credentials", 3, r"(?i)cpassword\s*[=:\"]", "GPP password", "gpp-decrypt <hash>")
+rule("sam-backup", "windows", "Credentials", 3, r"(?i)\\(?:repair|config\\regback|system32\\config)\\(?:sam|system|security)\b|\b(?:sam|system)\.(?:bak|old|save)\b",
+     "SAM/SYSTEM copy reachable", "secretsdump -sam SAM -system SYSTEM LOCAL; pypykatz; check shadow copies (vssadmin list shadows)")
+rule("ntlm", "windows", "Credentials", 3, r"\b[a-fA-F0-9]{32}:[a-fA-F0-9]{32}\b", "LM:NT hash pair", "pass-the-hash: evil-winrm -H / psexec.py -hashes")
+rule("uac", "windows", "Policy/Registry", 2, r"(?i)(?:EnableLUA|ConsentPromptBehaviorAdmin|FilterAdministratorToken)\s*[:=]?\s*(?:0x0*)?0\b|LocalAccountTokenFilterPolicy\s*[:=]?\s*(?:0x0*)?1\b",
+     "weak UAC setting", "remote local-admin PtH works / elevation w/o prompt; fodhelper-style bypass")
+rule("wdigest", "windows", "Policy/Registry", 2, r"(?i)UseLogonCredential\s*[:=]?\s*(?:0x0*)?1\b", "WDigest caches plaintext creds", "needs admin: mimikatz sekurlsa::wdigest")
+rule("av", "windows", "Policy/Registry", 1, r"(?i)\b(?:Windows Defender|antivirus|AppLocker|ConstrainedLanguage)\b", "defences present", "shape payloads (AMSI, applocker bypass dirs)")
+rule("win-os", "windows", "OS/Kernel/Exploits", 1, r"(?i)\b(?:OS Name|OS Version|BuildNumber|Build Number|System Type)\s*[:=]\s*\S", "OS fingerprint", "match build vs potato / kernel exploit ranges (wesng / Watson)", "17.1", sec=r"basic|system|os\b")
+rule("task-priv", "windows", "Cron/Tasks", 1, r"(?i)Run As User\s*:\s*(?:SYSTEM|NT AUTHORITY\\SYSTEM|Administrator)", "task runs privileged", "can you write the task binary / its dir?", "17.3")
+rule("domain", "windows", "Users/Groups", 1, r"(?i)Domain Controller|PartOfDomain\s*[:=]\s*True|Domain joined", "AD context", "bloodhound/ADPEAS next")
+rule("loopback-listen", "any", "Network", 1, r"(?i)(?:127\.0\.0\.1|\[?::1\]?)[: ]+\d{2,5}\b.*listen|listen.*127\.0\.0\.1:\d+", "service reachable only from the box", "tunnel it: ligolo/chisel/ssh -L, then poke it", "19.2")
+
+def mk_cat_table(items):
+    return [(re.compile(rx, re.I), cat) for rx, cat in items]
+SEC_LINUX = mk_cat_table([
+    (r"sudo", "Sudo"), (r"suid|sgid|setuid", "SUID/SGID"), (r"capabilit", "Capabilities"),
+    (r"cron|timer|\bat jobs|anacron", "Cron/Tasks"), (r"systemd|service|init\.d|socket|d-bus|dbus", "Services"),
+    (r"exploit|kernel|cve|vulnerab|operative|sudo version|dmesg", "OS/Kernel/Exploits"),
+    (r"docker|container|lxc|lxd|kubernetes|cgroup|cloud|aws|gcp|azure", "Containers/Cloud"),
+    (r"password|credential|secret|hash|shadow|passwd|ssh|history|token|\.git|private key|keyring", "Credentials"),
+    (r"writable|permission|ld\.so|\bpath\b|world", "Writable/Perms"), (r"nfs|mount|fstab|filesystem|disk", "Mounts/NFS"),
+    (r"network|port|listen|interface|dns|iptables|tcp|route|arp|hosts|sniff|wifi", "Network"),
+    (r"user|group|login|su\b|who|superuser", "Users/Groups"), (r"process|\bps\b|pspy|memory|gdb", "Processes/Software"),
+    (r"software|package|installed|apache|nginx|mysql|php|python|compiler|binaries|database", "Processes/Software"),
+    (r"protection|selinux|apparmor|aslr|environment|\benv\b", "Policy/Registry"),
+    (r"file|hidden|backup|log|mail|home|var", "Files")])
+SEC_WIN = mk_cat_table([
+    (r"token|privilege|whoami", "Token Privileges"), (r"path folders|dll hijack", "Writable/Perms"),
+    (r"service", "Services"), (r"scheduled|task|autorun|startup|run key|logon", "Cron/Tasks"),
+    (r"alwaysinstall|uac|lsa|wdigest|applocker|powershell settings|credential guard|laps|audit|wef|defender|\bav\b|antivirus|registry", "Policy/Registry"),
+    (r"credential|password|cached|autologon|saved|putty|ssh|vnc|cloud|unattend|\bsam\b|gpp|appcmd|vault|rdp|history|clipboard|browser|wifi|dpapi|kerberos|ticket", "Credentials"),
+    (r"user|group|logged|session|domain", "Users/Groups"), (r"network|port|firewall|share|host file|ifaces|dns|arp|route|listening", "Network"),
+    (r"update|patch|hotfix|basic system|\bos\b|kernel|exploit|cve|vulnerab", "OS/Kernel/Exploits"),
+    (r"application|software|installed|driver|process", "Processes/Software"), (r"file|interesting", "Files")])
+
+# ----------------------------------------------------------------------------
+# model
+# ----------------------------------------------------------------------------
+class Line:
+    __slots__ = ("no", "raw", "clean", "color_sev", "sev", "cat", "hl", "has_ansi", "notes", "tags", "header", "sec")
+class Section:
+    def __init__(self, sid, title, chapter, kind="check"):
+        self.id, self.title, self.chapter, self.kind = sid, title, chapter, kind
+        self.lines = []; self.header = None; self.cat = "Uncategorized"
+class Model:
+    pass
+
+def restore_esc(text):
+    if "\x1b" in text: return text
+    if len(re.findall(r"\[(?:\d{1,3};?)+m", text)) >= 5:
+        return re.sub(r"(?<!\x1b)\[((?:\d{1,3};?)+)m", "\x1b[\\1m", text)
+    return text
+
+def read_input(path, encoding=None):
+    data = sys.stdin.buffer.read() if path == "-" else open(path, "rb").read()
+    if encoding: return data.decode(encoding, "replace")
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"): return data.decode("utf-16", "replace")   # PowerShell '>' output
+    if data[:3] == b"\xef\xbb\xbf": data = data[3:]
+    if len(data) > 4 and data[1:2] == b"\x00" and data[3:4] == b"\x00": return data.decode("utf-16-le", "replace")
+    try: return data.decode("utf-8")
+    except UnicodeDecodeError: return data.decode("utf-8", "replace")
+
+def json_to_text(obj):
+    """peas2json -> pseudo raw text (re-synthesises ANSI from the colour map when raw_text is absent)."""
+    out = []
+    def line_text(l):
+        if isinstance(l, str): return l
+        if not isinstance(l, dict): return str(l)
+        if l.get("raw_text"): return l["raw_text"]
+        t = l.get("clean_text", "")
+        cols = l.get("colors") or {}
+        keys = {k.lower().replace("_", "").replace("/", "").replace(" ", ""): v for k, v in cols.items() if v}
+        if any("red" in k and "yellow" in k for k in keys): return "\x1b[1;31;103m" + t + "\x1b[0m"
+        if any(k == "red" for k in keys): return "\x1b[1;31m" + t + "\x1b[0m"
+        if any(k == "yellow" for k in keys): return "\x1b[1;33m" + t + "\x1b[0m"
+        return t
+    def walk(name, node):
+        if not isinstance(node, dict): return
+        if "lines" in node or "sections" in node:
+            out.append("╔══════════╣ " + name)
+            for l in node.get("lines") or []: out.append(line_text(l))
+            for k, v in (node.get("sections") or {}).items(): walk(k, v)
+    root = obj
+    if isinstance(root, dict) and len(root) == 1 and isinstance(next(iter(root.values())), dict): root = next(iter(root.values()))
+    for chap, node in root.items():
+        out.append("═══════════╣ %s ╠═══════════" % chap)
+        walk(chap, node)
+    return "\n".join(out)
+
+def detect_mode(text):
+    t = text[:3_000_000]
+    lin = 50 * bool(re.search(r"(?i)linpeas", t)); win = 50 * bool(re.search(r"(?i)winpeas", t))
+    for rx, w in ((r"/etc/passwd|/usr/bin/|uid=\d+\(|sudo -l|crontab|/proc/|systemd", 1), (r"SUID|SGID|\bgetcap\b|/etc/shadow", 2)): lin += w * min(20, len(re.findall(rx, t)))
+    for rx, w in ((r"[A-Za-z]:\\|NT AUTHORITY|HKLM|BUILTIN\\|Program Files|\.exe\b", 1), (r"SeImpersonate|SeDebug|\bSID\b|Get-|AppLocker", 3)): win += w * min(20, len(re.findall(rx, t)))
+    return "windows" if win > lin else "linux"
+
+def parse(text, mode):
+    text = restore_esc(text)
+    raws = text.split("\n")
+    if raws and raws[-1] == "": raws.pop()
+    raws = [r[:-1] if r.endswith("\r") else r for r in raws]
+    parsed = []
+    for r in raws:
+        r = r.replace("\r", "")
+        clean, csev, hl, has = analyze(r); parsed.append((r, clean, csev, hl, has))
+    m = Model(); m.mode = mode; m.sections = []; m.lines = []
+    cat_table = SEC_LINUX if mode == "linux" else SEC_WIN
+    rules = [x for x in R if x["os"] in ("any", mode)]
+    sec = Section(0, "(preamble: before first section)", "", "preamble"); m.sections.append(sec)
+    chapter = ""; n = len(parsed)
+    have_headers = any(HDR_RE.match(p[1]) for p in parsed)
+    for i, (raw, clean, csev, hl, has) in enumerate(parsed):
+        L = Line(); L.no = i + 1; L.raw = raw; L.clean = clean; L.hl = hl; L.has_ansi = has
+        L.notes = []; L.tags = []; L.header = False; L.cat = None
+        hm = HDR_RE.match(clean); cm = CHAP_RE.match(clean)
+        nxt = parsed[i + 1][1] if i + 1 < n else ""
+        if hm:
+            sec = Section(len(m.sections), hm.group(1) or "(untitled)", chapter); m.sections.append(sec); L.header = True; sec.header = L
+        elif cm or (BOXTOP_RE.match(clean) and CHAP_RE.match(nxt)):
+            if cm: chapter = cm.group(1)
+            else: chapter = CHAP_RE.match(nxt).group(1)
+            sec = Section(len(m.sections), chapter, chapter, "chapter"); m.sections.append(sec)
+        L.sec = sec; sec.lines.append(L); m.lines.append(L)
+        L.sev = 0 if (L.header or LEGEND_RE.match(clean) or (have_headers and sec.kind == "preamble")) else csev
+        L.color_sev = L.sev
+    for s in m.sections:
+        s.cat = "Uncategorized"
+        for rx, c in cat_table:
+            if rx.search(s.title): s.cat = c; break
+    # rules
+    for L in m.lines:
+        L.cat = L.sec.cat
+        if L.header or LEGEND_RE.match(L.clean) or not L.clean.strip(): continue
+        t = L.clean
+        if LINK_RE.match(t): L.sev = 0; L.tags.append("link"); continue                       # reference URLs, never findings
+        if TITLE_RE.match(t) and not re.search(r"\.{3,}", t): L.sev = min(L.sev, 1); L.tags.append("check-title"); continue
+        if NOISE_RE.search(t): L.sev = 0; L.tags.append("noise"); continue
+        if L.sec.cat == "Capabilities" and STD_CAP_RE.search(t): L.sev = min(L.sev, 1); L.tags.append("stock-cap"); continue
+        if CAPSET_RE.match(t):                                                                 # process cap sets are not file caps
+            L.sev = 1 if re.match(r"\s*CapEff:\s*0x0*[1-9a-fA-F]", t) else 0
+            L.cat = "Capabilities"; L.tags.append("capset"); continue
+        best = (0, None); hits = []
+        for r in rules:
+            if not r["rx"].search(L.clean): continue
+            if r["sec"] and not r["sec"].search(L.sec.title):
+                continue
+            sv = r["sev"]
+            if r["sev_sec"] and r["sec"] is None: pass
+            if r["sev_sec"] and r["sec"] is not None: sv = r["sev_sec"]
+            hits.append((sv, r))
+        for r in rules:                       # sev_sec rules without sec restriction use the section as a booster, not a gate
+            pass
+        if mode == "linux": hits += special_linux(L)
+        for sv, r in hits:
+            L.tags.append(r["id"] if isinstance(r, dict) else r[0])
+            if sv > best[0]: best = (sv, r)
+        if NEG_RE.search(t): hits = [h for h in hits if not (isinstance(h[1], dict) and h[1]["id"] in ("cve-any", "kernel-exploits"))]
+        if any(sv == 0 for sv, _ in hits):                                                    # stock binary etc: demote
+            L.sev = min(L.sev, 1); hits = []
+        if not hits and KWNOISE_SEC.search(L.sec.title): L.sev = min(L.sev, 1)                 # keyword-highlight noise
+        if not hits and NEG_RE.search(t): L.sev = min(L.sev, 1)
+        if hits:
+            hits.sort(key=lambda h: -h[0])
+            top0 = max(h[0] for h in hits)
+            for sv, r in [h for h in hits if h[0] == top0][:3]:
+                if isinstance(r, dict): L.notes.append((r["why"], r["hint"], r["ref"]))
+                else: L.notes.append((r[1], r[2], r[3]))
+            top = max(h[0] for h in hits)
+            L.sev = max(L.sev, top)
+            if top >= 1:
+                tr = best[1]; L.cat = tr["cat"] if isinstance(tr, dict) else tr[4]
+        elif L.color_sev >= 2:
+            # severity here rests on linPEAS's own colour call alone — no rule in this tool corroborates it.
+            # flag that explicitly instead of taking the colour at face value.
+            L.tags.append("color-only")
+            L.notes.append(("linPEAS coloured this %s; no rule here backs that up" % SEV_NAME[L.color_sev],
+                             "colour isn't always right — read the line yourself before trusting it", ""))
+    return m
+
+def special_linux(L):
+    """SUID/SGID + sudo -l line parsing. returns [(sev, (id, why, hint, ref, cat))]"""
+    out = []; t = L.clean; title = L.sec.title
+    if re.search(r"suid|sgid|setuid", title, re.I) and (SUID_RE.search(t) or SGID_RE.search(t)):
+        paths = re.findall(r"(/[\w./+@-]+)", t)
+        if paths:
+            paths = re.findall(r"(/[\w./+@-]+)", t.split("--->")[0]) or paths
+            p = paths[-1]; b = os.path.basename(p)
+            if b in STD_SUID and p.startswith(STD_DIRS): out.append((0, ("suid-stock", "", "", "", "SUID/SGID")))   # stock SUID binary
+            elif b in GTFO: out.append((3, ("suid-gtfo", "SUID/SGID binary with a GTFOBins entry: " + b, "GTFOBins -> SUID section (try ./%s -p / file read / shell escape)" % b, "18.3", "SUID/SGID")))
+            elif b == "pkexec": out.append((2, ("suid-pkexec", "pkexec SUID", "polkit version -> PwnKit CVE-2021-4034 / CVE-2021-3560", "18.3", "SUID/SGID")))
+            elif not p.startswith(STD_DIRS): out.append((2, ("suid-odd", "SUID/SGID outside standard dirs (custom binary?)", "strings/ltrace/strace; PATH hijack on relative calls; look for known vuln", "18.3", "SUID/SGID")))
+            elif b not in STD_SUID: out.append((1, ("suid-unknown", "uncommon SUID/SGID binary in a standard dir", "compare with GTFOBins / distro default list", "18.3", "SUID/SGID")))
+    if re.search(r"sudo", title, re.I):
+        m = re.match(r"^\s*\(([^)]*)\)\s*((?:\w+:\s*)*)(.*)$", t)
+        if m:
+            out.append((2, ("sudo-rule", "sudo rule available to you", "can this exact command be abused? GTFOBins sudo; writable script?", "18.4", "Sudo")))
+            for tok in re.findall(r"/[\w./+-]+", m.group(3)):
+                b = os.path.basename(tok)
+                if b in GTFO: out.append((3, ("sudo-gtfo", "sudo-allowed binary with GTFOBins entry: " + b, "GTFOBins -> Sudo section for " + b, "18.4", "Sudo")))
+    return out
+
+# ----------------------------------------------------------------------------
+# rendering
+# ----------------------------------------------------------------------------
+C = dict(reset="\x1b[0m", dim="\x1b[2m", bold="\x1b[1m", crit="\x1b[1;97;41m", high="\x1b[1;31m", med="\x1b[1;33m",
+         info="\x1b[90m", cat="\x1b[1;96m", sec="\x1b[1;32m", ok="\x1b[32m", warn="\x1b[1;33m")
+class Opts: pass
+def order_of(m):
+    return CAT_ORDER_WIN if m.mode == "windows" else CAT_ORDER
+MAXW = 200                       # display truncation for levels 1-3 only (level 4 = verbatim)
+
+def make_filters(o):
+    f = []
+    if o.cat:
+        wanted = [c.strip().lower() for part in o.cat for c in part.split(",") if c.strip()]
+        f.append(lambda L: any(w in L.cat.lower() for w in wanted))
+    if o.section:
+        rx = re.compile(o.section, re.I); f.append(lambda L: bool(rx.search(L.sec.title) or rx.search(L.sec.chapter)))
+    if o.grep:
+        rx = re.compile(o.grep, re.I); f.append(lambda L: bool(rx.search(L.clean)))
+    return f
+
+def render(m, o, level, color, sink):
+    """prints through sink(str). returns dict(printed=set(line numbers), context=int, hidden_level, hidden_filter)."""
+    col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
+    filters = make_filters(o); mn = LEVEL_MIN[level]
+    printed = set(); ctx_count = 0; noted = set()
+    def passes(L): return all(f(L) for f in filters)
+    def is_shown(L): return (not L.header) and L.sev >= mn and passes(L)
+    shown_by_sec = {s.id: [L for L in s.lines if is_shown(L)] for s in m.sections}
+    def sev_badge(L):
+        k = {3: "crit", 2: "high", 1: "med", 0: "info"}[L.sev]
+        return col(k, "[%s]" % SEV_NAME[L.sev].ljust(4))
+    def fmt(L, ctxline=False):
+        text = L.clean.strip() if level < 4 else L.clean
+        if level < 4 and len(text) > MAXW: text = text[:MAXW] + " …[+%d chars, full text: L%d / -a]" % (len(text) - MAXW, L.no)
+        elif color and L.has_ansi and not ctxline and level == 4: text = safe_raw(L.raw) + C["reset"]
+        if ctxline: return "  %s  %s  %s" % (col("dim", "L%-6d" % L.no), col("dim", "·   "), col("dim", L.clean))
+        return "  L%-6d %s %s" % (L.no, sev_badge(L), text)
+    def emit_notes(L):
+        if o.no_notes or not L.notes: return
+        for why, hint, ref in L.notes:
+            if why in noted: continue
+            noted.add(why)
+            s = "      ↳ " + why + (" | try: " + hint if hint else "") + (" [notes §%s]" % ref if ref else "")
+            sink(col("dim", s))
+    def emit_lines(lines, sec_lines):
+        nonlocal ctx_count
+        want = {L.no for L in lines}; idx = {L.no: i for i, L in enumerate(sec_lines)}
+        show = set(want)
+        if o.context:
+            for L in lines:
+                i = idx[L.no]
+                for j in range(max(0, i - o.context), min(len(sec_lines), i + o.context + 1)):
+                    if not sec_lines[j].header: show.add(sec_lines[j].no)
+        # frequency collapse: many *identical* lines are repetition noise (same cap set on every pid,
+        # same line for every process...), not N separate findings. Only at levels 1-3 — -a/level 4
+        # is always verbatim, one row per line, so nothing is ever lost, just de-flooded here.
+        clusters = {}; skip = set()
+        if level < 4:
+            byclean = collections.OrderedDict()
+            for L in lines: byclean.setdefault(L.clean.strip(), []).append(L)
+            for grp in byclean.values():
+                if len(grp) >= 3:
+                    clusters[grp[0].no] = grp
+                    skip.update(g.no for g in grp[1:])
+        for L in sec_lines:
+            if L.no not in show or L.no in skip: continue
+            if L.no in want:
+                if L.no in clusters:
+                    grp = clusters[L.no]; rest = ",".join("L%d" % g.no for g in grp[1:6]) + (",…" if len(grp) > 6 else "")
+                    sink(fmt(L) + col("dim", "   (×%d identical: %s)" % (len(grp), rest)))
+                    printed.update(g.no for g in grp)
+                else:
+                    sink(fmt(L)); printed.add(L.no)
+                emit_notes(L)
+            else:
+                sink(fmt(L, True)); ctx_count += 1
+    def sec_head(s, extra=""):
+        t = "  ▸ %s" % s.title + ("   (%s)" % s.chapter if s.chapter and s.chapter != s.title else "") + extra
+        sink(col("sec", t))
+        if s.header: printed.add(s.header.no)
+    if o.view == "section":
+        for s in m.sections:
+            sh = shown_by_sec[s.id]
+            if not sh and not (level == 4 and not filters and s.header): continue
+            lbl = "  [%d/%d lines]" % (len(sh), len([L for L in s.lines if not L.header]))
+            sec_head(s, lbl)
+            emit_lines(sh, [L for L in s.lines])
+            sink("")
+    else:
+        groups = collections.OrderedDict()   # cat -> sec.id -> lines
+        for s in m.sections:
+            for L in shown_by_sec[s.id]: groups.setdefault(L.cat, collections.OrderedDict()).setdefault(s.id, []).append(L)
+            if level == 4 and not filters and s.header and not shown_by_sec[s.id]:
+                groups.setdefault(s.cat, collections.OrderedDict()).setdefault(s.id, [])
+        def cat_key(c):
+            mx = max([L.sev for sl in groups[c].values() for L in sl] or [0])
+            od = order_of(m)
+            return (-mx, od.index(c) if c in od else 99)
+        sec_by_id = {s.id: s for s in m.sections}
+        for c in sorted(groups, key=cat_key):
+            tot = sum(len(sl) for sl in groups[c].values()); noted.clear()
+            sink(col("cat", "━━ %s  (%d line%s)" % (c, tot, "" if tot == 1 else "s")))
+            def sk(sid):
+                sl = groups[c][sid]; return (-max([L.sev for L in sl] or [0]), sid)
+            for sid in sorted(groups[c], key=sk):
+                s = sec_by_id[sid]; sec_head(s)
+                emit_lines(groups[c][sid], s.lines)
+            sink("")
+    # accounting
+    hid_level = hid_filter = 0
+    for s in m.sections:
+        for L in s.lines:
+            if L.header: continue
+            if L.no in printed: continue
+            if not passes(L): hid_filter += 1
+            else: hid_level += 1
+    return dict(printed=printed, context=ctx_count, hidden_level=hid_level, hidden_filter=hid_filter, shown_by_sec=shown_by_sec)
+
+def verify_integrity(m, total):
+    """structural + render round-trip check. returns (ok, msg)"""
+    n_sec = sum(len(s.lines) for s in m.sections)
+    if n_sec != total or [L.no for s in m.sections for L in s.lines] != list(range(1, total + 1)):
+        return False, "section partition mismatch (%d vs %d)" % (n_sec, total)
+    o = Opts(); o.cat = None; o.section = None; o.grep = None; o.context = 0; o.no_notes = True; o.view = "category"
+    for view in ("category", "section"):
+        o.view = view; buf = []
+        r = render(m, o, 4, False, buf.append)
+        got = set(r["printed"])
+        if got != set(range(1, total + 1)):
+            return False, "level-4 %s render is missing %d line(s), e.g. L%s" % (view, total - len(got), sorted(set(range(1, total + 1)) - got)[:5])
+        text = "\n".join(buf)
+        nums = [int(x) for x in re.findall(r"^  L(\d+)\s", text, re.M)]
+        if len(nums) != len(set(nums)) and view == "category": return False, "duplicate line in level-4 render"
+    return True, "level-4 render contains every input line (%d/%d), in both views" % (total, total)
+
+def summary_table(m, o, color, sink, printed):
+    col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
+    cnt = collections.defaultdict(lambda: [0, 0, 0, 0])
+    for L in m.lines:
+        if not L.header: cnt[L.cat][3 - L.sev] += 1
+    for c in order_of(m):
+        if c not in CHECK_NAMES: continue
+        a = cnt[c]; name = CHECK_NAMES[c]
+        more = "  (+%d HIGH, %d MED leads)" % (a[1], a[2]) if (a[1] or a[2]) else ""
+        if a[0]: sink(col("high", "  [!!] %-18s %-40s %d QUICK WIN%s%s" % (c, name, a[0], "" if a[0] == 1 else "S", more)))
+        elif a[1] or a[2]: sink(col("med", "  [ ?] %-18s %-40s no quick win%s" % (c, name, more)))
+        else: sink("  [ -] %-18s %-40s nothing flagged" % (c, name))
+
+def toc(m, color, sink):
+    col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
+    for s in m.sections:
+        ls = [L for L in s.lines if not L.header]
+        if not ls and not s.header: continue
+        mx = max([L.sev for L in ls] or [0])
+        k = {3: "crit", 2: "high", 1: "med", 0: "info"}[mx]
+        first = s.header.no if s.header else (s.lines[0].no if s.lines else 0)
+        sink("  L%-6d %s %-14s %4d lines  %s" % (first, col(k, "[%s]" % SEV_NAME[mx].ljust(4)), s.cat[:14], len(ls), s.title))
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="peas_triage.py", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Triage a saved linPEAS/winPEAS log: group by privesc category, rank by severity, annotate.",
+        epilog="""LEVELS (filter views - NOTHING is deleted)
+  -l 1 (default)  CRIT : linPEAS red-on-yellow ("95% PE vector") + strong rule hits
+  -l 2  / -v      HIGH : + plain red
+  -l 3  / -vv     MED  : + yellow / weak rule hits
+  -l 4  / -vvv/-a ALL  : every line of the input, original wording
+NO-DATA-LOSS: every line is parsed into exactly one section; the footer reports shown/hidden counts and
+per-section hidden lines; --dump-hidden FILE saves all hidden lines; integrity is re-verified on every run.
+
+examples
+  peas_triage.py lin.txt                      # top tier only
+  peas_triage.py lin.txt -v --color always | less -R
+  peas_triage.py win.txt -vv --cat token,cred # more detail, only some categories
+  peas_triage.py lin.txt --toc                # table of contents: every section + max severity
+  peas_triage.py lin.txt -a --view section    # everything, original order
+  peas_triage.py lin.txt --grep 'mysql|backup' # search whole log (implies -a)
+  peas_triage.py lin.txt --out-dir out/       # level1-4 + section view + findings.json
+""")
+    ap.add_argument("file", nargs="?", help="saved linpeas/winpeas output ('-' = stdin); .json = peas2json output")
+    ap.add_argument("-m", "--mode", choices=["auto", "linux", "windows"], default="auto")
+    ap.add_argument("-l", "--level", type=int, choices=[1, 2, 3, 4])
+    ap.add_argument("-v", "--verbose", action="count", default=0, help="stackable: -v=level 2, -vv=3, -vvv=4")
+    ap.add_argument("-a", "--all", action="store_true", help="level 4: everything")
+    ap.add_argument("--view", choices=["category", "section"], default="category", help="group by privesc category (default) or original section order")
+    ap.add_argument("-C", "--context", type=int, default=0, metavar="N", help="also show N neighbouring lines of the same section")
+    ap.add_argument("--cat", action="append", help="only categories containing this text (comma list / repeatable)")
+    ap.add_argument("--section", help="regex on section title")
+    ap.add_argument("--grep", help="regex on line text")
+    ap.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+    ap.add_argument("--no-notes", action="store_true", help="hide the why/try annotations")
+    ap.add_argument("--toc", action="store_true", help="list every section with line count + max severity, then exit")
+    ap.add_argument("--list-categories", action="store_true")
+    ap.add_argument("--dump-hidden", metavar="FILE", help="write every line hidden by this view (with original line numbers)")
+    ap.add_argument("--out-dir", metavar="DIR", help="write level1..4.txt, full_by_section.txt, findings.json")
+    ap.add_argument("--format", choices=["text", "json"], default="text")
+    ap.add_argument("--encoding", help="force input encoding (e.g. cp437, utf-16)")
+    ap.add_argument("--selftest", action="store_true")
+    o = ap.parse_args(argv)
+    if o.selftest: return selftest()
+    if o.list_categories: print("\n".join(CAT_ORDER)); return 0
+    if not o.file: ap.error("input file required")
+    filtered = bool(o.cat or o.section or o.grep)
+    level = 4 if o.all else o.level or (min(4, 1 + o.verbose) if o.verbose else (4 if filtered else 1))
+    color = o.color == "always" or (o.color == "auto" and sys.stdout.isatty())
+    text = read_input(o.file, o.encoding)
+    if o.file.lower().endswith(".json") or text.lstrip()[:1] == "{":
+        try: text = json_to_text(json.loads(text)); src = "peas2json JSON (derived data - raw log is more complete)"
+        except ValueError: src = "text"
+    else: src = "raw text/ANSI"
+    mode = o.mode if o.mode != "auto" else detect_mode(text)
+    m = parse(restore_esc(text), mode); total = len(m.lines)
+    ok, msg = verify_integrity(m, total)
+    if not ok:
+        print("INTEGRITY FAILURE: " + msg + " - refusing to continue. Use the raw file.", file=sys.stderr); return 2
+    out = []; sink = out.append
+    if o.toc:
+        sink("TOC - every section in the log (%d lines, mode=%s). [sev] = highest severity inside" % (total, mode)); toc(m, color, sink)
+        print("\n".join(out)); return 0
+    if o.format == "json":
+        r = render(m, o, level, False, lambda s: None)
+        print(json.dumps(dict(mode=mode, total_lines=total, level=level, integrity=msg, lines=[
+            dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, chapter=L.sec.chapter, text=L.clean,
+                 tags=L.tags, notes=[dict(why=w, hint=h, ref=f) for w, h, f in L.notes], shown=L.no in r["printed"], header=L.header)
+            for L in m.lines]), indent=1, ensure_ascii=False)); return 0
+    body = []
+    r = render(m, o, level, color, body.append)
+    printed = r["printed"]
+    col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
+    sink(col("bold", "peas_triage %s | %s | input: %s | %d lines, %d sections | parsed as %s" % (__version__, mode.upper(), o.file, total, len([s for s in m.sections if s.header or s.kind == "chapter"]), src)))
+    sink(col("warn", "VIEW: level %d/4 - %s%s" % (level, LEVEL_DESC[level], " + filters" if filtered else "")))
+    sink("This is a FILTER VIEW. Nothing was deleted: see COVERAGE at the bottom, or run with -a for every line.")
+    if not any(L.has_ansi for L in m.lines): sink(col("warn", "NOTE: no colour codes in input -> severity comes from built-in rules only. Re-run PEAS so colours are kept (e.g. ./linpeas.sh | tee out.txt; winPEAS: pipe to file with ANSI, don't strip)."))
+    sink(""); sink(col("bold", "== CHECKLIST (priority order = what wins boxes most often; counts are for the whole log) ==")); summary_table(m, o, color, sink, printed); sink("")
+    sink(col("bold", "== QUICK WINS - try these first ==" if level == 1 and not filtered else "== FINDINGS ==")); out.extend(body)
+    if level == 1 and not filtered: sink("  NEXT: -v = leads (plain red + rules) | -vv = yellow/weak hits | -a = everything | --toc = every section\n")
+    if not printed: sink("  (nothing at this level/filter - hidden lines exist, see coverage; try -v / -vv / -a)\n")
+    # coverage
+    content = [L for L in m.lines if not L.header]
+    by = collections.Counter(L.sev for L in content)
+    hid = [L for L in content if L.no not in printed]
+    sink(col("bold", "== COVERAGE (no data deleted) =="))
+    sink("  input lines        : %d  (%d content + %d section-title lines)" % (total, len(content), total - len(content)))
+    sink("  by severity        : CRIT %d | HIGH %d | MED %d | INFO %d" % (by[3], by[2], by[1], by[0]))
+    sink("  shown here         : %d content lines%s" % (len(content) - len(hid), "  (+%d context lines)" % r["context"] if r["context"] else ""))
+    sink("  hidden here        : %d  (by level: %d, by --cat/--section/--grep filters: %d)" % (len(hid), r["hidden_level"], r["hidden_filter"]))
+    sink("  reveal more        : -v (+HIGH) | -vv (+MED) | -a (everything) | --dump-hidden FILE | --toc")
+    sink(col("ok", "  integrity          : OK - %s" % msg))
+    if hid:
+        hs = collections.Counter(L.sec.title for L in hid); mx = {}
+        for L in hid: mx[L.sec.title] = max(mx.get(L.sec.title, 0), L.sev)
+        sink("  sections with hidden lines (top 12 of %d):" % len(hs))
+        for t, n in hs.most_common(12): sink("    %5d hidden  max=%-4s  %s" % (n, SEV_NAME[mx[t]], t))
+    print("\n".join(out))
+    if o.dump_hidden:
+        with open(o.dump_hidden, "w", encoding="utf-8") as f:
+            for L in hid: f.write("L%d\t[%s]\t%s\t%s\n" % (L.no, SEV_NAME[L.sev], L.sec.title, L.clean))
+        print("hidden lines written to %s (%d lines)" % (o.dump_hidden, len(hid)), file=sys.stderr)
+    if o.out_dir:
+        os.makedirs(o.out_dir, exist_ok=True)
+        for lv in (1, 2, 3, 4):
+            buf = []; render(m, o, lv, False, buf.append)
+            open(os.path.join(o.out_dir, "level%d.txt" % lv), "w", encoding="utf-8").write("\n".join(buf) + "\n")
+        o2 = Opts(); o2.__dict__.update(o.__dict__); o2.view = "section"; buf = []; render(m, o2, 4, False, buf.append)
+        open(os.path.join(o.out_dir, "full_by_section.txt"), "w", encoding="utf-8").write("\n".join(buf) + "\n")
+        rr = render(m, o, 4, False, lambda s: None)
+        json.dump([dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, text=L.clean, tags=L.tags) for L in m.lines],
+                  open(os.path.join(o.out_dir, "findings.json"), "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+        print("wrote level1-4.txt, full_by_section.txt, findings.json to %s" % o.out_dir, file=sys.stderr)
+    return 0
+
+def selftest():
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
+    fails = 0
+    for name, mode, must in (("linpeas_sample.txt", "linux", ["NOPASSWD", "/usr/bin/find", "cap_setuid", "BEGIN OPENSSH PRIVATE KEY", "no_root_squash"]),
+                             ("winpeas_sample.txt", "windows", ["SeImpersonatePrivilege", "No quotes and Space detected", "AlwaysInstallElevated", "DefaultPassword"])):
+        p = os.path.join(here, name)
+        if not os.path.exists(p): print("skip (missing)", p); continue
+        text = read_input(p); assert detect_mode(text) == mode, "mode detect " + name
+        m = parse(text, mode); ok, msg = verify_integrity(m, len(m.lines))
+        l1 = [L.clean for L in m.lines if L.sev >= 3]
+        miss = [x for x in must if not any(x in t for t in l1)]
+        print("%s: integrity=%s (%s); level-1 missing: %s" % (name, ok, msg, miss or "none"))
+        fails += (not ok) + len(miss)
+    print("SELFTEST", "PASS" if not fails else "FAIL"); return 1 if fails else 0
+
+if __name__ == "__main__":
+    sys.exit(main())

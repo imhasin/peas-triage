@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "peas-triage"
+version = "1.0.0"
+description = "Triage/reader for saved linPEAS / winPEAS output: quick-wins first, nothing dropped. Offline, stdlib only."
+readme = "README.md"
+requires-python = ">=3.6"
+license = "MIT"
+authors = [{ name = "Neel" }]
+keywords = ["oscp", "linpeas", "winpeas", "privesc", "pentest", "ctf"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/imhasin/peas-triage"
+
+[project.scripts]
+peas-triage = "peas_triage.engine:main"
+linpeas-triage = "peas_triage.engine:run_linux"
+winpeas-triage = "peas_triage.engine:run_windows"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+peas_triage = ["samples/*.txt"]
