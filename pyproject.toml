@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.6"
 license = "MIT"
 authors = [{ name = "Neel" }]
-keywords = ["oscp", "linpeas", "winpeas", "privesc", "pentest", "ctf"]
+keywords = ["linpeas", "winpeas", "privesc", "pentest", "ctf", "security"]
 dependencies = []
 
 [project.urls]

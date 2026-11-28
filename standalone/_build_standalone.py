@@ -2,31 +2,31 @@
 """
 Dev-only build step: NOT part of the delivered toolset, don't ship/scp this one.
 
-peas_triage.py is the single source of truth. This regenerates linpeas_triage.py
-and winpeas_triage.py as full standalone copies (mode hard-wired, no shared import,
-no sys.path trick) so that scp'ing ANY ONE of the three files to a Kali box - with
-nothing else alongside it - is enough to run it. Run after editing peas_triage.py:
+src/peas_triage/engine.py is the single source of truth. This regenerates the
+standalone/ copies from it, so that copying ANY ONE of peas_triage.py /
+linpeas_triage.py / winpeas_triage.py to another machine - with nothing else
+alongside it - is enough to run. Run from the repo root after editing engine.py:
 
-    python3 _build_standalone.py
+    python3 standalone/_build_standalone.py
 """
-import re
+import os
 
-SRC = open("peas_triage.py", encoding="utf-8").read()
+HERE = os.path.dirname(os.path.abspath(__file__))
+ENGINE = os.path.join(HERE, "..", "src", "peas_triage", "engine.py")
+SRC = open(ENGINE, encoding="utf-8").read()
 TAIL = '\nif __name__ == "__main__":\n    sys.exit(main())\n'
-assert SRC.endswith(TAIL), "peas_triage.py tail changed - update this build script"
-BODY = SRC[: -len(TAIL)]
+assert "def run_linux():" in SRC and SRC.endswith(TAIL), "engine.py tail changed - update this build script"
+BODY = SRC[: SRC.index("\ndef run_linux():")]
 
-for mode, fname, label in (("linux", "linpeas_triage.py", "linPEAS"), ("windows", "winpeas_triage.py", "winPEAS")):
-    out = BODY
-    out = out.replace(
-        '"""\npeas_triage.py - triage/reader for saved linPEAS / winPEAS output.  stdlib only.',
-        '"""\n%s - standalone %s triage/reader (mode fixed to %s). Self-contained: this one file is\nall you need on the box/Kali - no other file required, no network use, stdlib only (py3.6+).\nGenerated from peas_triage.py by _build_standalone.py - edit that file, not this one.' % (fname, label, mode),
-        1,
-    )
-    out = out.replace('prog="peas_triage.py"', 'prog="%s"' % fname, 1)
-    out += (
-        '\nif __name__ == "__main__":\n'
-        '    sys.exit(main(["-m", "%s"] + sys.argv[1:]))\n' % mode
-    )
-    open(fname, "w", encoding="utf-8").write(out)
-    print("wrote", fname)
+BANNER = (
+    "# --- standalone build, generated from src/peas_triage/engine.py by standalone/_build_standalone.py ---\n"
+    "# --- edit engine.py, not this file ---\n"
+)
+
+open(os.path.join(HERE, "peas_triage.py"), "w", encoding="utf-8").write(BANNER + SRC)
+
+for mode, fname in (("linux", "linpeas_triage.py"), ("windows", "winpeas_triage.py")):
+    out = BANNER + BODY + '\nif __name__ == "__main__":\n    sys.exit(main(["-m", "%s"] + sys.argv[1:]))\n' % mode
+    open(os.path.join(HERE, fname), "w", encoding="utf-8").write(out)
+
+print("wrote standalone/peas_triage.py, standalone/linpeas_triage.py, standalone/winpeas_triage.py")

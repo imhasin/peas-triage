@@ -25,7 +25,7 @@ LEVEL_DESC = {1: "QUICK WINS (linPEAS red-on-yellow + curated rules, noise remov
               2: "LEADS: quick wins + plain-red / rule hits",
               3: "LEADS + yellow / weak hits",
               4: "EVERYTHING (every line of the input)"}
-# priority = how often each path wins OSCP-style boxes (quick wins first, kernel last)
+# priority = how often each path actually wins real boxes (quick wins first, kernel last)
 CAT_ORDER = ["Sudo", "SUID/SGID", "Credentials", "Cron/Tasks", "Writable/Perms", "Capabilities",
              "Containers/Cloud", "Users/Groups", "Services", "Mounts/NFS", "Token Privileges", "Policy/Registry",
              "Network", "OS/Kernel/Exploits", "Processes/Software", "Files", "Uncategorized"]
@@ -480,7 +480,7 @@ def render(m, o, level, color, sink):
         for why, hint, ref in L.notes:
             if why in noted: continue
             noted.add(why)
-            s = "      ↳ " + why + (" | try: " + hint if hint else "") + (" [notes §%s]" % ref if ref else "")
+            s = "      ↳ " + why + (" | try: " + hint if hint else "")
             sink(col("dim", s))
     def emit_lines(lines, sec_lines):
         nonlocal ctx_count

@@ -1,28 +1,27 @@
 # peas-triage — linPEAS / winPEAS reader
 
-Python 3.6+, stdlib only, zero network *at runtime*. Built for exam conditions: offline, drop-in, never crashes on a messy/partial log.
+Python 3.6+, stdlib only, zero network at runtime. A triage layer over a saved linPEAS/winPEAS log: quick wins surface first, nothing is ever dropped, and it never crashes on a messy/partial capture.
 
-## Install (do this before exam day — it needs internet once)
+## Install
 ```
 pipx install git+https://github.com/imhasin/peas-triage.git
 ```
-Installs three commands: `peas-triage` (either, `-m linux|windows|auto`), `linpeas-triage`, `winpeas-triage`. `pipx` puts them in an isolated venv on your `$PATH` — after this one install, nothing it does ever touches the network again. No PyPI account/token was needed for this, and you're not depending on anyone else's package name.
+Installs three commands: `peas-triage` (either, `-m linux|windows|auto`), `linpeas-triage`, `winpeas-triage`. `pipx` puts them in an isolated venv on your `$PATH` — after this one install (which needs internet, like any `pip`/`pipx` install), the tool itself never touches the network again.
 
-**No pipx / no internet on the exam box?** Each engine file also works as a single standalone script — just `scp` the one you need, python3 runs it directly, no install step: see `standalone/` in the repo (or ask for it regenerated) for `linpeas_triage.py` / `winpeas_triage.py` / `peas_triage.py`.
+**No pipx, or working on an offline/air-gapped box?** Each engine file also works as a single standalone script — just copy the one you need, `python3` runs it directly, no install step: see `standalone/` in the repo for `linpeas_triage.py` / `winpeas_triage.py` / `peas_triage.py`.
 
-## Exam-day notes
-- **No network at runtime.** Nothing in here calls out once installed — not for CVE lookups, not for anything. Every "try:" hint is plain text (tool names like GTFOBins/searchsploit, or a `§` pointer into your own notes), never a URL this tool fetches. Safe on an isolated exam VM. (The one exception is the `pipx install` step itself — do that ahead of time, with internet, not during the exam.)
-- **Python 2 isn't supported, on purpose.** Current Kali hasn't shipped python2 since 2021, and this runs on your attacking box, not the target, so matching the target's interpreter doesn't apply. Supporting 2.7 as well would mean dropping f-string-free-but-still-py3-only bits like `open(..., encoding=...)` for the sake of an interpreter Kali no longer has — not worth the risk of a subtler bug under time pressure. If you're on an unusually old Kali, `python3 --version` first.
-- **Won't choke on a bad capture.** Tested against: truncated mid-line, truncated mid-ANSI-escape-sequence, a completely empty file, and a 30k-line/~3MB log (parses in ~2s) — no crash, no hang, exit 0 on all of them.
-- **Time-pressure shortcuts:** `--toc` to see every section at a glance if you suspect something's missing from Quick Wins; `--grep <servicename>` to jump straight to a keyword across the whole log regardless of level.
-- **Check your own exam rules** on running a pipx-installed personal script during the test, same as you would for any other custom tool you bring in.
+## Offline / isolated-box notes
+- **No network at runtime.** Nothing in here calls out — not for CVE lookups, not for anything. Every "try:" hint is plain text (a tool name like GTFOBins/searchsploit, or a reminder to check your own notes), never a URL this tool fetches itself. Safe on an isolated VM with no internet.
+- **Python 2 isn't supported, on purpose.** This targets Python 3.6+ stdlib only (e.g. `open(..., encoding=...)`). Python 2 reached end-of-life in 2020 and most current distros have dropped it; supporting it as well isn't worth the risk of a subtler bug for an interpreter you're unlikely to have. Check `python3 --version` if you're unsure.
+- **Won't choke on a bad capture.** Tested against: a log truncated mid-line, one truncated mid-ANSI-escape-sequence, a completely empty file, and a 30k-line/~3MB log (parses in ~2s) — no crash, no hang, clean exit on all of them.
+- **Time-pressure shortcuts:** `--toc` to see every section at a glance if you suspect something's missing from Quick Wins; `--grep <keyword>` to jump straight to something specific across the whole log regardless of level.
 
 ## Capture (keep the colours!)
 ```
 ./linpeas.sh -a 2>&1 | tee lin.txt           # tee keeps ANSI
 .\winPEASx64.exe | Tee-Object win.txt         # UTF-16 is auto-detected
 ```
-Colour = linPEAS's own verdict (red-on-yellow = "95% PE vector", red = look at it, yellow = notable). No colours (stripped log)? built-in rules still flag the big stuff, tool warns you.
+Colour = linPEAS's own verdict (red-on-yellow = "95% PE vector", red = look at it, yellow = notable). No colours (stripped log)? Built-in rules still flag the big stuff, and the tool tells you it's doing that.
 peas2json `.json` is accepted too, but it's derived from the raw log → prefer the raw file.
 
 ## How to read it (default = quick wins first)
@@ -48,7 +47,7 @@ Colour (red-on-yellow/red/yellow) is one input, not the verdict. Independent of 
 - **Structural rules that never look at colour**: cleartext passwords on a command line or in cron (`sshpass -p`, `mysql -p..`), private keys, hashes, cloud metadata keys, `no_root_squash`, unquoted service paths, `AlwaysInstallElevated`, token privileges — these fire on the text itself, so a stripped/plain-text log still gets them.
 - **Caution flag on colour-only hits**: if a line's severity rests on linPEAS's red/yellow alone and no rule here independently confirms it, the line still shows (nothing hidden) but gets `↳ linPEAS coloured this ...; no rule here backs that up — read the line yourself`, so you know when you're trusting linPEAS's own judgement vs. this tool's.
 
-Every hit shows `L<n>` (line number in the original file, for `sed -n 640,660p lin.txt`) and, once per kind, `↳ why | try: ... [notes §x]` (§17 Windows, §18 Linux, §19 tunnelling in the PEN-200 notes).
+Every hit shows `L<n>` (the line number in the original file, for e.g. `sed -n 640,660p lin.txt`) and, once per kind, a `↳ why | try: ...` hint.
 
 ## Switches
 ```
@@ -84,6 +83,12 @@ linpeas-triage lin.txt -a --view section > full.txt
 - Only change: control/escape chars other than colours are stripped from displayed text (terminal safety).
 
 ## Limits
-- Severity is only as good as the colours + rule list; rules are regex lists at the top of `src/peas_triage/engine.py` (add your own with `rule(...)`). Always sanity-check CRIT hits manually; INFO is not "safe", just uncoloured.
+- Severity is only as good as the colours + rule list; rules are regex lists near the top of `src/peas_triage/engine.py` (add your own with `rule(...)`). Always sanity-check CRIT hits manually; INFO is not "safe", just uncoloured.
 - Section detection targets linPEAS and winPEAS-ng (`╔═╣ title`, old `É═¹`). `.bat` winPEAS output isn't sectioned but all lines are kept and rules still run.
 - Kernel/CVE lines are hints; confirm version ranges.
+
+## Development
+`src/peas_triage/engine.py` is the single source of truth. After editing it, regenerate the standalone copies with:
+```
+python3 standalone/_build_standalone.py
+```

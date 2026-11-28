@@ -1,8 +1,8 @@
+# --- standalone build, generated from src/peas_triage/engine.py by standalone/_build_standalone.py ---
+# --- edit engine.py, not this file ---
 #!/usr/bin/env python3
 """
-linpeas_triage.py - standalone linPEAS triage/reader (mode fixed to linux). Self-contained: this one file is
-all you need on the box/Kali - no other file required, no network use, stdlib only (py3.6+).
-Generated from peas_triage.py by _build_standalone.py - edit that file, not this one.
+peas_triage.py - triage/reader for saved linPEAS / winPEAS output.  stdlib only.
 
 Reads a saved PEAS log (raw ANSI/text, or peas2json JSON), groups every line by
 privesc category, ranks by severity, annotates why it matters + where to go next.
@@ -27,7 +27,7 @@ LEVEL_DESC = {1: "QUICK WINS (linPEAS red-on-yellow + curated rules, noise remov
               2: "LEADS: quick wins + plain-red / rule hits",
               3: "LEADS + yellow / weak hits",
               4: "EVERYTHING (every line of the input)"}
-# priority = how often each path wins OSCP-style boxes (quick wins first, kernel last)
+# priority = how often each path actually wins real boxes (quick wins first, kernel last)
 CAT_ORDER = ["Sudo", "SUID/SGID", "Credentials", "Cron/Tasks", "Writable/Perms", "Capabilities",
              "Containers/Cloud", "Users/Groups", "Services", "Mounts/NFS", "Token Privileges", "Policy/Registry",
              "Network", "OS/Kernel/Exploits", "Processes/Software", "Files", "Uncategorized"]
@@ -482,7 +482,7 @@ def render(m, o, level, color, sink):
         for why, hint, ref in L.notes:
             if why in noted: continue
             noted.add(why)
-            s = "      ↳ " + why + (" | try: " + hint if hint else "") + (" [notes §%s]" % ref if ref else "")
+            s = "      ↳ " + why + (" | try: " + hint if hint else "")
             sink(col("dim", s))
     def emit_lines(lines, sec_lines):
         nonlocal ctx_count
@@ -600,7 +600,7 @@ def toc(m, color, sink):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        prog="linpeas_triage.py", formatter_class=argparse.RawDescriptionHelpFormatter,
+        prog=os.path.basename(sys.argv[0]) or "peas_triage", formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Triage a saved linPEAS/winPEAS log: group by privesc category, rank by severity, annotate.",
         epilog="""LEVELS (filter views - NOTHING is deleted)
   -l 1 (default)  CRIT : linPEAS red-on-yellow ("95% PE vector") + strong rule hits
