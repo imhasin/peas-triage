@@ -448,6 +448,56 @@ class Opts: pass
 def order_of(m):
     return CAT_ORDER_WIN if m.mode == "windows" else CAT_ORDER
 MAXW = 200                       # display truncation for levels 1-3 only (level 4 = verbatim)
+AUTO_CTX_MAX = 8                 # smart-context cap each direction (see smart_span)
+
+# ----------------------------------------------------------------------------
+# combo groups: categories that, by frequency across real boxes, tend to chain
+# together into one win (or are each independently decisive). Used only to
+# group the *quick-wins* view - the detailed per-category FINDINGS view (-v/
+# -vv/-a) is unchanged and still breaks things out by the finer CAT_ORDER.
+# ----------------------------------------------------------------------------
+COMBOS_LINUX = [
+    ("Direct privesc primitive (sudo / SUID / capabilities)", ["Sudo", "SUID/SGID", "Capabilities"]),
+    ("Credential reuse (found creds -> su / ssh / service)", ["Credentials"]),
+    ("Writable execution path (cron / service / PATH)", ["Cron/Tasks", "Writable/Perms", "Services"]),
+    ("Container / cloud escape", ["Containers/Cloud"]),
+    ("Interesting group membership", ["Users/Groups"]),
+    ("Network pivot / NFS", ["Network", "Mounts/NFS"]),
+    ("Kernel / version exploit (last resort)", ["OS/Kernel/Exploits"]),
+    ("Other", ["Policy/Registry", "Token Privileges", "Processes/Software", "Files", "Uncategorized"]),
+]
+COMBOS_WINDOWS = [
+    ("Token privilege abuse (potato family)", ["Token Privileges"]),
+    ("Credential reuse (found creds -> runas / psexec / evil-winrm)", ["Credentials"]),
+    ("Service / scheduled-task / path misconfig", ["Services", "Writable/Perms", "Cron/Tasks"]),
+    ("Policy misconfig (AlwaysInstallElevated / UAC / WDigest)", ["Policy/Registry"]),
+    ("Interesting group membership", ["Users/Groups"]),
+    ("Network pivot", ["Network", "Mounts/NFS"]),
+    ("Kernel / version exploit (last resort)", ["OS/Kernel/Exploits"]),
+    ("Other", ["Sudo", "SUID/SGID", "Capabilities", "Containers/Cloud", "Processes/Software", "Files", "Uncategorized"]),
+]
+_COMBO_CACHE = {}
+def combos_of(mode):
+    return COMBOS_WINDOWS if mode == "windows" else COMBOS_LINUX
+def combo_order(mode):
+    return [name for name, _ in combos_of(mode)]
+def combo_of(cat, mode):
+    key = (cat, mode)
+    if key not in _COMBO_CACHE:
+        _COMBO_CACHE[key] = next((name for name, cats in combos_of(mode) if cat in cats), "Other")
+    return _COMBO_CACHE[key]
+
+def smart_span(i, sec_lines):
+    """Index range [lo, hi] of the contiguous non-blank block around sec_lines[i], capped at
+    AUTO_CTX_MAX each way. A blank line is treated as the natural boundary of a PEAS sub-block
+    (e.g. one netstat/SUID/process listing) - that's "the rest of the flagged portion", not
+    the whole section."""
+    lo = hi = i
+    while lo > 0 and i - lo < AUTO_CTX_MAX and sec_lines[lo - 1].clean.strip() and not sec_lines[lo - 1].header:
+        lo -= 1
+    while hi < len(sec_lines) - 1 and hi - i < AUTO_CTX_MAX and sec_lines[hi + 1].clean.strip() and not sec_lines[hi + 1].header:
+        hi += 1
+    return lo, hi
 
 def make_filters(o):
     f = []
@@ -460,9 +510,14 @@ def make_filters(o):
         rx = re.compile(o.grep, re.I); f.append(lambda L: bool(rx.search(L.clean)))
     return f
 
-def render(m, o, level, color, sink):
-    """prints through sink(str). returns dict(printed=set(line numbers), context=int, hidden_level, hidden_filter)."""
+def render(m, o, level, color, sink, group_by="category"):
+    """prints through sink(str). returns dict(printed=set(line numbers), context=int, hidden_level, hidden_filter).
+    group_by="category": fine-grained CAT_ORDER grouping (used for the detailed -v/-vv/-a FINDINGS view).
+    group_by="combo": coarser attack-path grouping (used for the QUICK WINS view, see COMBOS_* above)."""
     col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
+    key_fn = (lambda L: L.cat) if group_by == "category" else (lambda L: combo_of(L.cat, m.mode))
+    cat_of = (lambda cat: cat) if group_by == "category" else (lambda cat: combo_of(cat, m.mode))
+    group_order = order_of(m) if group_by == "category" else combo_order(m.mode)
     filters = make_filters(o); mn = LEVEL_MIN[level]
     printed = set(); ctx_count = 0; noted = set()
     def passes(L): return all(f(L) for f in filters)
@@ -488,10 +543,19 @@ def render(m, o, level, color, sink):
         nonlocal ctx_count
         want = {L.no for L in lines}; idx = {L.no: i for i, L in enumerate(sec_lines)}
         show = set(want)
-        if o.context:
+        if o.context is not None:
             for L in lines:
                 i = idx[L.no]
                 for j in range(max(0, i - o.context), min(len(sec_lines), i + o.context + 1)):
+                    if not sec_lines[j].header: show.add(sec_lines[j].no)
+        elif level < 4:
+            # smart auto-context (default, no -C given): pull in the rest of the same flagged
+            # block - e.g. a red/orange hit in "Active Ports" also shows the other port lines
+            # right around it, not just the one line - capped so one giant unbroken block
+            # (no blank-line separators) can't flood the view. Explicit -C N overrides this.
+            for L in lines:
+                i = idx[L.no]; lo, hi = smart_span(i, sec_lines)
+                for j in range(lo, hi + 1):
                     if not sec_lines[j].header: show.add(sec_lines[j].no)
         # frequency collapse: many *identical* lines are repetition noise (same cap set on every pid,
         # same line for every process...), not N separate findings. Only at levels 1-3 — -a/level 4
@@ -529,15 +593,14 @@ def render(m, o, level, color, sink):
             emit_lines(sh, [L for L in s.lines])
             sink("")
     else:
-        groups = collections.OrderedDict()   # cat -> sec.id -> lines
+        groups = collections.OrderedDict()   # group key (category or combo) -> sec.id -> lines
         for s in m.sections:
-            for L in shown_by_sec[s.id]: groups.setdefault(L.cat, collections.OrderedDict()).setdefault(s.id, []).append(L)
+            for L in shown_by_sec[s.id]: groups.setdefault(key_fn(L), collections.OrderedDict()).setdefault(s.id, []).append(L)
             if level == 4 and not filters and s.header and not shown_by_sec[s.id]:
-                groups.setdefault(s.cat, collections.OrderedDict()).setdefault(s.id, [])
+                groups.setdefault(cat_of(s.cat), collections.OrderedDict()).setdefault(s.id, [])
         def cat_key(c):
             mx = max([L.sev for sl in groups[c].values() for L in sl] or [0])
-            od = order_of(m)
-            return (-mx, od.index(c) if c in od else 99)
+            return (-mx, group_order.index(c) if c in group_order else 99)
         sec_by_id = {s.id: s for s in m.sections}
         for c in sorted(groups, key=cat_key):
             tot = sum(len(sl) for sl in groups[c].values()); noted.clear()
@@ -576,17 +639,19 @@ def verify_integrity(m, total):
     return True, "level-4 render contains every input line (%d/%d), in both views" % (total, total)
 
 def summary_table(m, o, color, sink, printed):
+    """CHECKLIST: one line per attack-path combo (not raw category) - things that tend to chain
+    together on real boxes are already counted together here. [!!] = quick win (CRIT) in that
+    combo, [ ?] = only weaker leads, [ -] = nothing flagged at all (explicit, not silence)."""
     col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
     cnt = collections.defaultdict(lambda: [0, 0, 0, 0])
     for L in m.lines:
-        if not L.header: cnt[L.cat][3 - L.sev] += 1
-    for c in order_of(m):
-        if c not in CHECK_NAMES: continue
-        a = cnt[c]; name = CHECK_NAMES[c]
+        if not L.header: cnt[combo_of(L.cat, m.mode)][3 - L.sev] += 1
+    for name in combo_order(m.mode):
+        a = cnt[name]
         more = "  (+%d HIGH, %d MED leads)" % (a[1], a[2]) if (a[1] or a[2]) else ""
-        if a[0]: sink(col("high", "  [!!] %-18s %-40s %d QUICK WIN%s%s" % (c, name, a[0], "" if a[0] == 1 else "S", more)))
-        elif a[1] or a[2]: sink(col("med", "  [ ?] %-18s %-40s no quick win%s" % (c, name, more)))
-        else: sink("  [ -] %-18s %-40s nothing flagged" % (c, name))
+        if a[0]: sink(col("high", "  [!!] %-55s %d QUICK WIN%s%s" % (name, a[0], "" if a[0] == 1 else "S", more)))
+        elif a[1] or a[2]: sink(col("med", "  [ ?] %-55s no quick win%s" % (name, more)))
+        else: sink("  [ -] %-55s nothing flagged" % name)
 
 def toc(m, color, sink):
     col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
@@ -610,10 +675,18 @@ def main(argv=None):
 NO-DATA-LOSS: every line is parsed into exactly one section; the footer reports shown/hidden counts and
 per-section hidden lines; --dump-hidden FILE saves all hidden lines; integrity is re-verified on every run.
 
+CONTEXT: each hit auto-expands to the rest of its flagged block (blank line = boundary, capped) so
+e.g. one red port also brings the rest of that port listing. -C N overrides with a fixed window.
+
+QUICK WINS: the default view already groups by attack-path combo (sudo/SUID/caps together, creds
+together, ...) rather than raw category. --quick-wins forces that same block to also show up front
+when you're running -v/-vv/-a/--cat/etc. for more detail.
+
 examples
-  peas_triage.py lin.txt                      # top tier only
+  peas_triage.py lin.txt                      # quick wins, combo-grouped, smart context
   peas_triage.py lin.txt -v --color always | less -R
   peas_triage.py win.txt -vv --cat token,cred # more detail, only some categories
+  peas_triage.py lin.txt -a --quick-wins       # everything, with quick wins pinned up top
   peas_triage.py lin.txt --toc                # table of contents: every section + max severity
   peas_triage.py lin.txt -a --view section    # everything, original order
   peas_triage.py lin.txt --grep 'mysql|backup' # search whole log (implies -a)
@@ -625,7 +698,16 @@ examples
     ap.add_argument("-v", "--verbose", action="count", default=0, help="stackable: -v=level 2, -vv=3, -vvv=4")
     ap.add_argument("-a", "--all", action="store_true", help="level 4: everything")
     ap.add_argument("--view", choices=["category", "section"], default="category", help="group by privesc category (default) or original section order")
-    ap.add_argument("-C", "--context", type=int, default=0, metavar="N", help="also show N neighbouring lines of the same section")
+    ap.add_argument("-C", "--context", type=int, default=None, metavar="N",
+                     help="show exactly N neighbouring lines around each hit (same section). Default: smart "
+                          "auto-context - pulls in the rest of the same flagged block (up to %d lines each way, "
+                          "stopping at a blank line) so e.g. a hit in a port/process/SUID listing comes with the "
+                          "other lines of that same listing, not just the one line. -C 0 disables context entirely." % AUTO_CTX_MAX)
+    ap.add_argument("--quick-wins", action="store_true",
+                     help="prepend a QUICK WINS block grouped by attack-path combo (sudo/SUID/caps together, "
+                          "creds together, writable-exec-path together, ...) before the rest of the output. "
+                          "At the default level this is already what you see; use this to also get it alongside "
+                          "-v/-vv/-a/--cat/etc. instead of just the detailed view.")
     ap.add_argument("--cat", action="append", help="only categories containing this text (comma list / repeatable)")
     ap.add_argument("--section", help="regex on section title")
     ap.add_argument("--grep", help="regex on line text")
@@ -665,17 +747,32 @@ examples
             dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, chapter=L.sec.chapter, text=L.clean,
                  tags=L.tags, notes=[dict(why=w, hint=h, ref=f) for w, h, f in L.notes], shown=L.no in r["printed"], header=L.header)
             for L in m.lines]), indent=1, ensure_ascii=False)); return 0
+    qw_default = level == 1 and not filtered           # the plain default run: body itself IS the quick-wins view
+    group_by = "combo" if qw_default else "category"
     body = []
-    r = render(m, o, level, color, body.append)
+    r = render(m, o, level, color, body.append, group_by=group_by)
     printed = r["printed"]
     col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
+    # --quick-wins: force the combo-grouped quick-wins block even at a level/filter where it
+    # wouldn't otherwise show (e.g. alongside -v/-vv/-a or --cat). At the plain default run
+    # (qw_default) it's already exactly what `body` is, so skip the duplicate.
+    qw_block = []
+    if o.quick_wins and not qw_default:
+        qw_opts = Opts(); qw_opts.__dict__.update(o.__dict__)
+        render(m, qw_opts, 1, color, qw_block.append, group_by="combo")
     sink(col("bold", "peas_triage %s | %s | input: %s | %d lines, %d sections | parsed as %s" % (__version__, mode.upper(), o.file, total, len([s for s in m.sections if s.header or s.kind == "chapter"]), src)))
     sink(col("warn", "VIEW: level %d/4 - %s%s" % (level, LEVEL_DESC[level], " + filters" if filtered else "")))
     sink("This is a FILTER VIEW. Nothing was deleted: see COVERAGE at the bottom, or run with -a for every line.")
     if not any(L.has_ansi for L in m.lines): sink(col("warn", "NOTE: no colour codes in input -> severity comes from built-in rules only. Re-run PEAS so colours are kept (e.g. ./linpeas.sh | tee out.txt; winPEAS: pipe to file with ANSI, don't strip)."))
-    sink(""); sink(col("bold", "== CHECKLIST (priority order = what wins boxes most often; counts are for the whole log) ==")); summary_table(m, o, color, sink, printed); sink("")
-    sink(col("bold", "== QUICK WINS - try these first ==" if level == 1 and not filtered else "== FINDINGS ==")); out.extend(body)
-    if level == 1 and not filtered: sink("  NEXT: -v = leads (plain red + rules) | -vv = yellow/weak hits | -a = everything | --toc = every section\n")
+    if o.quick_wins and not qw_default:
+        sink(""); sink(col("bold", "== QUICK WINS (forced via --quick-wins) =="))
+        sink("Same CRIT-tier threshold as the default view, grouped by attack-path combo, shown here alongside the %s view below." % ("level %d" % level if not filtered else "filtered"))
+        if qw_block: out.extend(qw_block)
+        else: sink("  (no CRIT-tier quick win in this log/filter - see CHECKLIST below for what is there)")
+        sink("")
+    sink(""); sink(col("bold", "== CHECKLIST (grouped by attack-path combo = what tends to chain together; counts are for the whole log) ==")); summary_table(m, o, color, sink, printed); sink("")
+    sink(col("bold", "== QUICK WINS - try these first ==" if qw_default else "== FINDINGS ==")); out.extend(body)
+    if qw_default: sink("  NEXT: -v = leads (plain red + rules) | -vv = yellow/weak hits | -a = everything | --toc = every section\n")
     if not printed: sink("  (nothing at this level/filter - hidden lines exist, see coverage; try -v / -vv / -a)\n")
     # coverage
     content = [L for L in m.lines if not L.header]

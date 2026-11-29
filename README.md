@@ -26,19 +26,32 @@ peas2json `.json` is accepted too, but it's derived from the raw log → prefer 
 
 ## How to read it (default = quick wins first)
 Run it with no flags. You get:
-1. **CHECKLIST** - one line per privesc check, in the order that wins boxes most often (Linux: sudo, SUID/GTFOBins, creds, cron, writable files, capabilities, docker/lxd groups, services, NFS, ... kernel last. Windows: token privileges, services, creds, AlwaysInstallElevated, ...). `[!!]` quick win found, `[ ?]` only weaker leads, `[ -]` nothing flagged. So "nothing there" is explicit, not silence.
-2. **QUICK WINS** - only the lines that are very likely the way in, grouped by check, each with a one-time `↳ why | try:` hint.
+1. **CHECKLIST** - one line per *attack-path combo*, not raw category (see "Combo grouping" below), in the order that wins boxes most often. `[!!]` quick win found, `[ ?]` only weaker leads, `[ -]` nothing flagged. So "nothing there" is explicit, not silence.
+2. **QUICK WINS** - only the lines that are very likely the way in, grouped by the same combo, each with a one-time `↳ why | try:` hint, and with smart context (see below) so you see the whole flagged block, not one isolated line.
 3. **COVERAGE** - what is hidden and how to get it.
 
 | flag | adds |
 |---|---|
-| (default) / `-l 1` | quick wins: linPEAS red-on-yellow + curated rules, after noise removal |
-| `-v` / `-l 2` | leads: plain red + rule hits (CVE candidates, odd SUID, ssh files ...) |
-| `-vv` / `-l 3` | yellow / weak hits (cron lines, password-ish strings, loopback ports) |
+| (default) / `-l 1` | quick wins: linPEAS red-on-yellow + curated rules, after noise removal, combo-grouped |
+| `-v` / `-l 2` | leads: quick wins + plain red + rule hits (CVE candidates, odd SUID, ssh files ...), per-category |
+| `-vv` / `-l 3` | + yellow / weak hits (cron lines, password-ish strings, loopback ports) |
 | `-vvv` / `-a` / `-l 4` | **every line**, verbatim |
 
 Noise that is demoted (still visible at the right level, never deleted): `╚ https://...` link lines, check-title lines, process capability sets (CapBnd/CapEff...), stock SUID binaries with legacy `--->` hints, stock file-caps (snap-confine, ping...), CA cert paths, "not vulnerable"/"No" answers, keyword-highlighted process/port lists. Long lines are cut for display at levels 1-3 only (`…[+N chars, full text: L123]`); `-a` is verbatim.
 Command-line creds (`sshpass -p`, `mysql -p..`, `curl -u u:p`), cloud IAM keys from metadata, `LIKELY VULNERABLE` and sudo CVE ranges are promoted to quick wins.
+
+## Smart context
+Every hit auto-expands to the rest of its *flagged block*: a blank line is treated as the natural boundary between one PEAS sub-listing and the next (a port, a process, an SUID entry, a JSON blob of cloud creds...), capped at 8 lines each way so one giant unbroken listing can't flood the view. So a red/orange hit in the network section comes with the rest of that same networking block PEASS flagged, a root-cron credential comes with the surrounding cron table, cloud creds come with the surrounding JSON — not just the one line.
+`-C N` overrides this with a fixed N-line window instead (`-C 0` disables context entirely).
+
+## Combo grouping
+Both the CHECKLIST and the QUICK WINS view group by **attack-path combo**, not raw category — categories that tend to chain together into one real win are counted and shown together:
+- Linux: direct privesc primitive (sudo/SUID/capabilities), credential reuse, writable execution path (cron/service/PATH), container/cloud escape, group membership, network pivot/NFS, kernel/version exploit (last resort), other.
+- Windows: token privilege abuse, credential reuse, service/task/path misconfig, policy misconfig (AlwaysInstallElevated/UAC/WDigest), group membership, network pivot, kernel/version exploit (last resort), other.
+
+The detailed `-v`/`-vv`/`-a` FINDINGS view is unchanged and still breaks things out by the finer category, for when you need that granularity.
+
+`--quick-wins` forces that same combo block to also show up front even when you're running with more detail (`-v`/`-vv`/`-a`/`--cat`/etc.) — useful for e.g. `linpeas-triage lin.txt -a --quick-wins` to get the quick summary pinned on top of a full dump in one pass.
 
 ## Severity isn't just linPEAS's colour
 Colour (red-on-yellow/red/yellow) is one input, not the verdict. Independent of colour:
@@ -51,12 +64,13 @@ Every hit shows `L<n>` (the line number in the original file, for e.g. `sed -n 6
 
 ## Switches
 ```
--C N                 N neighbouring lines of context (same section)
+-C N                 fixed N-line context instead of smart auto-context (-C 0 = none)
 --cat sudo,cred      only categories containing text      (filters imply -a unless -l given)
 --section REGEX      only sections whose title matches
 --grep REGEX         search the whole log
 --view section       original order instead of category grouping
 --toc                every section, line count, max severity -> nothing skipped by accident
+--quick-wins         force the combo quick-wins block to also show alongside -v/-vv/-a/filters
 --color always       keep linPEAS's original colours:  ... | less -R
 --no-notes           hide why/try lines
 --dump-hidden F      write every hidden line (+ line no, severity, section) to F
@@ -67,10 +81,11 @@ Every hit shows `L<n>` (the line number in the original file, for e.g. `sed -n 6
 
 ## Examples
 ```
-linpeas-triage lin.txt                       # first look
-linpeas-triage lin.txt -v -C 2 --color always | less -R
+linpeas-triage lin.txt                       # combo-grouped quick wins, smart context
+linpeas-triage lin.txt -v -C 2 --color always | less -R   # fixed context instead of smart
 winpeas-triage win.txt -vv --cat token,cred
 linpeas-triage lin.txt --grep 'backup|\.bak'
+linpeas-triage lin.txt -a --quick-wins       # everything, with quick wins pinned up top
 linpeas-triage lin.txt -a --view section > full.txt
 ```
 (standalone scripts: same flags, just `python3 linpeas_triage.py ...` instead of `linpeas-triage ...`.)
