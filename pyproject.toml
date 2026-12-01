@@ -13,6 +13,9 @@ authors = [{ name = "Neel" }]
 keywords = ["linpeas", "winpeas", "privesc", "pentest", "ctf", "security"]
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
 [project.urls]
 Homepage = "https://github.com/imhasin/peas-triage"
 
@@ -33,3 +36,7 @@ peas_triage = ["samples/*.txt"]
 # (e.g. a GitHub source zip).
 [tool.setuptools_scm]
 fallback_version = "0.0.0+unknown"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running (large-input) tests"]
