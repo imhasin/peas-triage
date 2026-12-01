@@ -1,0 +1,107 @@
+{
+  "raw log (read everything)": {
+    "lines_seeded": 1508,
+    "lines_clean_control": 1426,
+    "vectors_surfaced": 14,
+    "of": 15,
+    "missed": [
+      "V12"
+    ]
+  },
+  "grep linPEAS 95% marker (red/yellow)": {
+    "lines_seeded": 24,
+    "lines_clean_control": 10,
+    "vectors_surfaced": 8,
+    "of": 15,
+    "missed": [
+      "V03",
+      "V05",
+      "V06",
+      "V08",
+      "V11",
+      "V12",
+      "V14"
+    ]
+  },
+  "grep red + red/yellow": {
+    "lines_seeded": 257,
+    "lines_clean_control": 208,
+    "vectors_surfaced": 14,
+    "of": 15,
+    "missed": [
+      "V12"
+    ]
+  },
+  "grep keyword list": {
+    "lines_seeded": 306,
+    "lines_clean_control": 286,
+    "vectors_surfaced": 8,
+    "of": 15,
+    "missed": [
+      "V02",
+      "V05",
+      "V08",
+      "V10",
+      "V11",
+      "V12",
+      "V15"
+    ]
+  },
+  "peas-triage (overview)": {
+    "lines_seeded": 37,
+    "lines_clean_control": 37,
+    "vectors_surfaced": 0,
+    "of": 15,
+    "missed": [
+      "V01",
+      "V02",
+      "V03",
+      "V04",
+      "V05",
+      "V06",
+      "V07",
+      "V08",
+      "V09",
+      "V10",
+      "V11",
+      "V12",
+      "V13",
+      "V14",
+      "V15"
+    ]
+  },
+  "peas-triage --quick-wins": {
+    "lines_seeded": 110,
+    "lines_clean_control": 46,
+    "vectors_surfaced": 9,
+    "of": 15,
+    "missed": [
+      "V02",
+      "V05",
+      "V06",
+      "V08",
+      "V12",
+      "V14"
+    ]
+  },
+  "peas-triage --quick-wins -v": {
+    "lines_seeded": 608,
+    "lines_clean_control": 315,
+    "vectors_surfaced": 13,
+    "of": 15,
+    "missed": [
+      "V02",
+      "V12"
+    ]
+  },
+  "peas-triage -s all -l 2 (CRIT+HIGH)": {
+    "lines_seeded": 392,
+    "lines_clean_control": 296,
+    "vectors_surfaced": 13,
+    "of": 15,
+    "missed": [
+      "V02",
+      "V12"
+    ]
+  }
+}

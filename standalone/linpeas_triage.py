@@ -822,8 +822,10 @@ examples
   peas_triage.py lin.txt --out-dir out/        # level1-4 + section view + findings.json
 """)
     ap.add_argument("file", nargs="?", help="saved linpeas/winpeas output ('-' = stdin); .json = peas2json output")
-    ap.add_argument("-m", "--mode", choices=["auto", "linux", "windows"], default="auto")
-    ap.add_argument("-l", "--level", type=int, choices=[1, 2, 3, 4])
+    ap.add_argument("-m", "--mode", choices=["auto", "linux", "windows"], default="auto",
+                     help="force the ruleset/section model instead of auto-detecting it from the log")
+    ap.add_argument("-l", "--level", type=int, choices=[1, 2, 3, 4],
+                     help="severity threshold for the active view: 1=CRIT (default), 2=+HIGH, 3=+MED, 4=ALL. Nothing above it is deleted")
     ap.add_argument("-v", "--verbose", action="count", default=0, help="stackable: -v=level 2, -vv=3, -vvv=4")
     ap.add_argument("-a", "--all", action="store_true", help="level 4: everything")
     ap.add_argument("--view", choices=["category", "section"], default="category", help="group by privesc category (default) or original section order")
@@ -844,15 +846,18 @@ examples
     ap.add_argument("--cat", action="append", help="only categories containing this text (comma list / repeatable)")
     ap.add_argument("--section", help="regex on section title")
     ap.add_argument("--grep", help="regex on line text")
-    ap.add_argument("--color", choices=["auto", "always", "never"], default="auto")
+    ap.add_argument("--color", choices=["auto", "always", "never"], default="auto",
+                     help="keep linPEAS's colours: auto (only on a TTY, default), always (force through a pipe, e.g. | less -R), never")
     ap.add_argument("--no-notes", action="store_true", help="hide the why/try annotations")
     ap.add_argument("--toc", action="store_true", help="list every section with line count + max severity, then exit")
-    ap.add_argument("--list-categories", action="store_true")
+    ap.add_argument("--list-categories", action="store_true",
+                     help="list the finer per-category names used by the legacy --cat filter, then exit")
     ap.add_argument("--dump-hidden", metavar="FILE", help="write every line hidden by this view (with original line numbers)")
     ap.add_argument("--out-dir", metavar="DIR", help="write level1..4.txt, full_by_section.txt, findings.json")
-    ap.add_argument("--format", choices=["text", "json"], default="text")
+    ap.add_argument("--format", choices=["text", "json"], default="text",
+                     help="output format: text (default) or json (every line with its section, severity and a 'shown' flag)")
     ap.add_argument("--encoding", help="force input encoding (e.g. cp437, utf-16)")
-    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--selftest", action="store_true", help="run the built-in self-test and exit")
     o = ap.parse_args(argv)
     if o.selftest: return selftest()
     if o.list_categories: print("\n".join(CAT_ORDER)); return 0
