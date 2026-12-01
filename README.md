@@ -10,6 +10,31 @@ Installs three commands: `peas-triage` (either, `-m linux|windows|auto`), `linpe
 
 **No pipx, or working on an offline/air-gapped box?** Each engine file also works as a single standalone script — just copy the one you need, `python3` runs it directly, no install step: see `standalone/` in the repo for `linpeas_triage.py` / `winpeas_triage.py` / `peas_triage.py`.
 
+## Upgrade
+
+```bash
+pipx upgrade peas-triage
+```
+
+Pulls latest `main` and prints `upgraded package peas-triage from <old> to <new>`.
+The version is derived from git (last `vX.Y.Z` tag + commits since, e.g.
+`X.Y.(Z+1).devN+g<hash>`), so every push is a new version and the upgrade can't
+silently no-op.
+
+Gotchas:
+
+- An install from before git-derived versions (stuck on a static version) needs
+  one `pipx upgrade` to move onto the new scheme; after that plain upgrades work.
+- If pipx ever says the package is *unchanged ... installed from the local
+  source* and suggests `pipx install --force peas-triage`, don't run that: the tool
+  isn't on PyPI, so that resolves the bare name against PyPI, not this repo.
+  A clean rebuild from GitHub is:
+
+  ```bash
+  pipx install --force git+https://github.com/imhasin/peas-triage.git
+  ```
+- Cutting a release: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
 ## Offline / isolated-box notes
 - **No network at runtime.** Nothing in here calls out — not for CVE lookups, not for anything. Every "try:" hint is plain text (a tool name like GTFOBins/searchsploit, or a reminder to check your own notes), never a URL this tool fetches itself. Safe on an isolated VM with no internet.
 - **Python 2 isn't supported, on purpose.** This targets Python 3.6+ stdlib only (e.g. `open(..., encoding=...)`). Python 2 reached end-of-life in 2020 and most current distros have dropped it; supporting it as well isn't worth the risk of a subtler bug for an interpreter you're unlikely to have. Check `python3 --version` if you're unsure.
