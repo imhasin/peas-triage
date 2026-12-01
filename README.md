@@ -45,6 +45,21 @@ linpeas-triage lin.txt --quick-wins -v     # same, with context + notes
 | `--quick-wins` | like `-s`, but auto-picks sections with a CRIT-tier hit |
 | `-a` (alone, or with `--cat`/`--section`/`--grep`) | **legacy**: the old full per-category FINDINGS dump, every line, unchanged — see "Legacy raw filters" below |
 
+### Which view, when
+- **Just captured a log, don't know where to look** → run with no flags. The overview tells
+  you which sections have a quick win vs. only leads vs. nothing.
+- **Overview shows a `QUICK WIN` and you want to act** → `--quick-wins` jumps straight into
+  the sections that have a CRIT hit; add `-v` for context + why/try notes.
+- **You want a specific area** → `-s <index|name>` (e.g. `-s cred`, `-s 1,2`). Add `-v` to
+  expand each hit's surrounding block and annotations.
+- **Worried the overview skipped something** → `--toc` lists every section with its line
+  count and max severity, so nothing hides by accident.
+- **Hunting one specific string across the whole log** → `--grep 'mysql|backup'` (legacy
+  view, searches everything regardless of level).
+- **Need the raw log verbatim** → `-a` prints every line unchanged; `--out-dir` dumps
+  level1–4 + section view + `findings.json` for later.
+- **Colour got stripped by a redirect/pipe** → `--color always`, e.g. `... | less -R`.
+
 Noise that is demoted (still visible at the right level, never deleted): `╚ https://...` link lines, check-title lines, process capability sets (CapBnd/CapEff...), stock SUID binaries with legacy `--->` hints, stock file-caps (snap-confine, ping...), CA cert paths, "not vulnerable"/"No" answers, keyword-highlighted process/port lists. Long lines are cut for table display (`…[-a for full text]`); `-a` is verbatim.
 Command-line creds (`sshpass -p`, `mysql -p..`, `curl -u u:p`), cloud IAM keys from metadata, `LIKELY VULNERABLE` and sudo CVE ranges are promoted to CRIT (quick wins).
 
