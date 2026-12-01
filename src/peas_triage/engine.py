@@ -12,7 +12,7 @@ NO-DATA-LOSS GUARANTEE
     * the footer always says how many lines are hidden, where, and how to see them
     * --dump-hidden FILE writes every hidden line (with original line numbers)
 """
-import argparse, collections, json, os, re, sys
+import argparse, collections, io, json, os, re, sys
 
 __version__ = "1.2.0"  # standalone copies show this; installed builds use the git-derived version below
 try:
@@ -47,7 +47,8 @@ CHECK_NAMES = {"Sudo": "sudo -l rights", "SUID/SGID": "SUID/SGID + GTFOBins", "C
 
 ANSI_ANY = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Za-z0-9]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
-CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # C0 + DEL + C1 (0x9b = 8-bit CSI)
+MAX_MATCH_LEN = 65536                                    # rule regexes only look at the first 64 KiB of a line
 
 HDR_RE = re.compile(r"^\s*[╔É][═Í]{2,}[╣¹]\s*(.*?)\s*$")
 CHAP_RE = re.compile(r"^\s*[═Í]{3,}[╣¹]\s*(.+?)\s*[╠Ì]\s*[═Í]{3,}\s*$")
@@ -174,7 +175,7 @@ rule("likely-vuln", "any", "OS/Kernel/Exploits", 3, r"\bLIKELY VULNERABLE\b", "l
 rule("cve-any", "any", "OS/Kernel/Exploits", 2, r"\bCVE-\d{4}-\d{4,7}\b|\bMS\d{2}-\d{3}\b", "CVE / MS bulletin referenced", "confirm the version is really in range")
 rule("les-hit", "linux", "OS/Kernel/Exploits", 3, r"^\s*\[\+\]\s*\[CVE-\d{4}-\d+\]", "linux-exploit-suggester hit", "check Reqs/Download URL lines")
 rule("kernel-line", "linux", "OS/Kernel/Exploits", 1, r"(?i)\blinux version\s+\d", "kernel / distro fingerprint", "searchsploit linux kernel <ver>; LES")
-rule("caps", "linux", "Capabilities", 3, r"(?i)^\s*/\S+.*(?:=|\s)cap_(?:setuid|setgid|dac_override|dac_read_search|sys_admin|sys_ptrace|sys_module|chown|fowner)\b[^\n]*?[=+][eip]*e",
+rule("caps", "linux", "Capabilities", 3, r"(?i)^\s*/\S[^\n]*?(?:=|\s)cap_(?:setuid|setgid|dac_override|dac_read_search|sys_admin|sys_ptrace|sys_module|chown|fowner)\b[^\n]*?[=+][eip]*e",
      "binary with a dangerous file capability (getcap, effective flag set)", "e.g. python3 -c 'import os;os.setuid(0);os.system(\"/bin/sh\")' for cap_setuid; GTFOBins -> Capabilities", "18.5")
 rule("cmdline-creds", "any", "Credentials", 3, r"(?i)sshpass\s+-p\s*\S+|mysql\b[^\n]*\s-p\S+|--password[= ]\S+|curl\b[^\n]*\s-u\s*\S+:\S+|smbclient\b[^\n]*%\S+|net use\b[^\n]*/user:|echo\s+\S+\s*\|\s*(?:sudo -S|su\b)|psexec\S*\s[^\n]*-p\s*\S+",
      "password on a command line (cron / process / history)", "reuse it: su <user>, ssh <user>@host, root, other services; check who the cron runs as", "18.2")
@@ -203,7 +204,7 @@ rule("privkey", "any", "Credentials", 3, r"-----BEGIN (?:RSA |OPENSSH |EC |DSA |
 rule("ssh-files", "linux", "Credentials", 2, r"(?i)\b(?:id_(?:rsa|dsa|ecdsa|ed25519)|authorized_keys)\b|\.pem\b|\.ppk\b|\.kdbx\b", "ssh keys / key stores", "readable id_rsa of another user? writable authorized_keys?", "18.5")
 rule("cred-files", "linux", "Credentials", 2, r"(?i)" + CRED_FILES, "known credential-bearing file", "cat it; reuse creds for su/ssh/db", "18.5")
 rule("pass-assign", "any", "Credentials", 1, r"(?i)(?:pass(?:word|wd)?|pwd|secret|api[_-]?key|token|auth[_-]?key)\s*[\"']?\s*[=:]\s*[\"']?[^\s\"',;]{3,}", "password-ish assignment", "try on su/ssh/services; spray against other users")
-rule("url-creds", "any", "Credentials", 2, r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[\w.-]+", "credentials embedded in URL", "reuse against the host and others")
+rule("url-creds", "any", "Credentials", 2, r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[\w.-]+", "credentials embedded in URL", "reuse against the host and others")
 rule("aws", "any", "Credentials", 3, r"\bAKIA[0-9A-Z]{16}\b|aws_secret_access_key", "AWS key material", "aws sts get-caller-identity")
 rule("history", "linux", "Credentials", 1, r"(?i)\.(?:bash|zsh|mysql|psql|python|sh)_history|\.lesshst|\.viminfo", "shell/db history file", "grep -i 'pass\\|-p ' it", "18.5")
 rule("grp-docker", "linux", "Containers/Cloud", 3, r"uid=\d+\([^)]*\).*groups=.*\b(?:docker|lxd|lxc|disk)\b", "member of root-equivalent group (docker/lxd/disk)",
@@ -294,6 +295,15 @@ def restore_esc(text):
         return re.sub(r"(?<!\x1b)\[((?:\d{1,3};?)+)m", "\x1b[\\1m", text)
     return text
 
+def open_private(path):
+    """text-mode writer, file created 0600: reports hold harvested creds/keys from the target"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, "fchmod"): os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    return io.open(fd, "w", encoding="utf-8")
+
 def read_input(path, encoding=None):
     data = sys.stdin.buffer.read() if path == "-" else open(path, "rb").read()
     if encoding: return data.decode(encoding, "replace")
@@ -383,8 +393,9 @@ def parse(text, mode):
             L.sev = 1 if re.match(r"\s*CapEff:\s*0x0*[1-9a-fA-F]", t) else 0
             L.cat = "Capabilities"; L.tags.append("capset"); continue
         best = (0, None); hits = []
+        mt = L.clean if len(L.clean) <= MAX_MATCH_LEN else L.clean[:MAX_MATCH_LEN]   # bound regex cost on huge lines (line itself is kept)
         for r in rules:
-            if not r["rx"].search(L.clean): continue
+            if not r["rx"].search(mt): continue
             if r["sec"] and not r["sec"].search(L.sec.title):
                 continue
             sv = r["sev"]
@@ -951,19 +962,20 @@ examples
         for t, n in hs.most_common(12): sink("    %5d hidden  max=%-4s  %s" % (n, SEV_NAME[mx[t]], t))
     print("\n".join(out))
     if o.dump_hidden:
-        with open(o.dump_hidden, "w", encoding="utf-8") as f:
+        with open_private(o.dump_hidden) as f:
             for L in hid: f.write("L%d\t[%s]\t%s\t%s\n" % (L.no, SEV_NAME[L.sev], L.sec.title, L.clean))
         print("hidden lines written to %s (%d lines)" % (o.dump_hidden, len(hid)), file=sys.stderr)
     if o.out_dir:
-        os.makedirs(o.out_dir, exist_ok=True)
+        os.makedirs(o.out_dir, mode=0o700, exist_ok=True)
         for lv in (1, 2, 3, 4):
             buf = []; render(m, o, lv, False, buf.append)
-            open(os.path.join(o.out_dir, "level%d.txt" % lv), "w", encoding="utf-8").write("\n".join(buf) + "\n")
+            with open_private(os.path.join(o.out_dir, "level%d.txt" % lv)) as f: f.write("\n".join(buf) + "\n")
         o2 = Opts(); o2.__dict__.update(o.__dict__); o2.view = "section"; buf = []; render(m, o2, 4, False, buf.append)
-        open(os.path.join(o.out_dir, "full_by_section.txt"), "w", encoding="utf-8").write("\n".join(buf) + "\n")
+        with open_private(os.path.join(o.out_dir, "full_by_section.txt")) as f: f.write("\n".join(buf) + "\n")
         rr = render(m, o, 4, False, lambda s: None)
-        json.dump([dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, text=L.clean, tags=L.tags) for L in m.lines],
-                  open(os.path.join(o.out_dir, "findings.json"), "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+        with open_private(os.path.join(o.out_dir, "findings.json")) as f:
+            json.dump([dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, text=L.clean, tags=L.tags) for L in m.lines],
+                      f, indent=1, ensure_ascii=False)
         print("wrote level1-4.txt, full_by_section.txt, findings.json to %s" % o.out_dir, file=sys.stderr)
     return 0
 
