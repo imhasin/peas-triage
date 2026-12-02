@@ -1,49 +1,39 @@
 # Changelog
 
-All notable changes to peas-triage are recorded here. Format loosely follows
-[Keep a Changelog](https://keepachangelog.com/); versions are derived from git
-(`vX.Y.Z` tag + commits since), so the list below groups the major changes by theme
-rather than by a hand-maintained version number.
+All notable changes to peas-triage are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). Installed builds take their version from the
+latest `vX.Y.Z` git tag (plus commits since); the standalone scripts carry the release number.
 
 ## [Unreleased]
 
-### Changed (full depth by default)
+## [2.0.0] - 2026-12-02
+
+**Major release.** What broke for anyone scripting against 1.x:
+
+- `--format json` (and `--out-dir`'s `findings.json`) changed shape. The 1.x document
+  `{mode, total_lines, level, integrity, lines[...]}` is replaced by the shared cross-tool
+  finding schema `{schema_version, tool, tool_version, target, generated_at, findings[]}`.
+  Parsers written for 1.x need updating.
+- The no-flags view changed from the compact overview map to full depth (overview plus every
+  CRIT/HIGH/MED section with context). `--overview` gives the old output.
+- `-l`/`-v` without `-s` now drill into every section with a hit instead of doing nothing.
+
+### Changed
 - With no flags the tool now shows the overview map plus every section with a CRIT/HIGH/MED hit, with context and why/try notes (level 3, detail on). Flags only narrow or widen it: `--overview` restores the old compact map, `--quick-wins` keeps CRIT-only sections, `-l`/`-v`/`-a` set the threshold, `-s` picks sections. `--json`/`--report` follow the same default view.
-
-### Fixed (views on a log with no CRIT line)
-- On a real winPEAS run with hundreds of HIGH leads and no CRIT line, `--quick-wins` picked 0
-  sections, `-s` showed "nothing at this tier" and `-l`/`-v` without `-s` did nothing. With no
-  `-l`/`-v`/`-a`, the views now drop to HIGH when there is no CRIT line and say so; `-l`/`-v`
-  without `-s` drill into every section with a hit; `-l 1` still forces CRIT only.
-- The VIEW header said "detail (-v)" for `-vv`; it now names the flag and threshold.
-- COVERAGE "shown here" counted rows from a different view than the one printed.
-- `SeImpersonatePrivilege=not present` was rated CRIT by the potato rule.
-- winPEAS noise demoted: `Folder: None (PATH Injection)`, `DefaultLayouts.xml` regex hits, the
-  PEAS credits box. New HIGH lead: a non-standard `.exe` in a user folder.
-
-### Fixed
-- **Evidence hidden by truncation.** Long table rows were cut from the left, so evidence at the
-  end of a line, such as `env_keep+=LD_PRELOAD` in the sudo Defaults, was hidden. Rows now keep a
-  window around the rule match or linPEAS's own highlight.
-- **Root cron running a world-writable script** is now CRIT. The cron line and the `-rwxrwxrwx`
-  listing of its script are correlated across sections.
-- **Readable `/etc/shadow`** (linPEAS's "Can I read shadow files? ... root:*:" line) is now a CRIT
-  rule, not colour only. Root-owned files listed under "Writable root-owned executables" are
-  HIGH.
-- **Quadratic regexes on hostile logs.** Several rules took about 2 s per long repetitive line.
-  A 20 MB crafted log ran for over 10 minutes; it now takes about 5 s. Fixed with bounded gaps
-  and an 8 KiB match window.
+- README rewritten as a 4-part front door (what/why, benchmark, condensed manual,
+  methodology); the exhaustive per-flag reference now lives in the docs site.
+- Filled in `--help` strings for `-m/--mode`, `-l/--level`, `--color`, `--format`,
+  `--list-categories` and `--selftest` so the in-tool help is self-complete; standalone
+  copies regenerated to match. No behaviour or flags changed.
+- README trimmed to install, how it works, why it exists and a docs link; the docs pages that
+  still described the old overview-only default are corrected.
+- Version derived from git (`setuptools-scm`) so `pipx upgrade` picks up every push.
+- Between 1.2.0 and this release the package version came from git with no tag, so installs
+  reported `0.1.devN`; tagging `v2.0.0` restores a monotonic version for `pipx upgrade`.
 
 ### Added
-- `tests/test_detection_regressions.py`:
-  - labelled positive and negative cases for the fixes above
-  - a hostile-line speed test
-  - a standalone-in-sync check
-  - a benchmark gate
-- CI (`.github/workflows/ci.yml`): Python 3.9–3.13 with a coverage gate, plus the standalone copies run in isolation.
-- Benchmark re-run: `--quick-wins` went from 9/15 to 12/15, and `--quick-wins -v` from 13/15 to 14/15. 14/15 is the linPEAS-log ceiling, and clean-control noise is unchanged.
-
-### Added
+- "Which view, when" scenario guidance in the docs.
 - **Shared cross-tool finding schema** (`--json`, alias for `--format json`): findings are now
   emitted as `{schema_version, tool, tool_version, target, generated_at, findings[]}`, the same
   shape used across imhasin's tool suite, so output from different tools can be merged. Each
@@ -72,33 +62,66 @@ rather than by a hand-maintained version number.
   the full per-flag manual (worked examples + real output), a PowerView-style recipes
   cheat-sheet, a methodology page, and the benchmark write-up. Published to
   <https://imhasin.github.io/peas-triage/>.
+- `tests/test_detection_regressions.py`:
+  - labelled positive and negative cases for the fixes above
+  - a hostile-line speed test
+  - a standalone-in-sync check
+  - a benchmark gate
+- CI (`.github/workflows/ci.yml`): Python 3.9–3.13 with a coverage gate, plus the standalone copies run in isolation.
+- Benchmark re-run: `--quick-wins` went from 9/15 to 12/15, and `--quick-wins -v` from 13/15 to 14/15. 14/15 is the linPEAS-log ceiling, and clean-control noise is unchanged.
 
-### Changed
-- README rewritten as a 4-part front door (what/why, benchmark, condensed manual,
-  methodology); the exhaustive per-flag reference now lives in the docs site.
-- Filled in `--help` strings for `-m/--mode`, `-l/--level`, `--color`, `--format`,
-  `--list-categories` and `--selftest` so the in-tool help is self-complete; standalone
-  copies regenerated to match. No behaviour or flags changed.
+### Fixed
+- **Evidence hidden by truncation.** Long table rows were cut from the left, so evidence at the
+  end of a line, such as `env_keep+=LD_PRELOAD` in the sudo Defaults, was hidden. Rows now keep a
+  window around the rule match or linPEAS's own highlight.
+- **Root cron running a world-writable script** is now CRIT. The cron line and the `-rwxrwxrwx`
+  listing of its script are correlated across sections.
+- **Readable `/etc/shadow`** (linPEAS's "Can I read shadow files? ... root:*:" line) is now a CRIT
+  rule, not colour only. Root-owned files listed under "Writable root-owned executables" are
+  HIGH.
+- **Quadratic regexes on hostile logs.** Several rules took about 2 s per long repetitive line.
+  A 20 MB crafted log ran for over 10 minutes; it now takes about 5 s. Fixed with bounded gaps
+  and an 8 KiB match window.
+- On a real winPEAS run with hundreds of HIGH leads and no CRIT line, `--quick-wins` picked 0
+  sections, `-s` showed "nothing at this tier" and `-l`/`-v` without `-s` did nothing. With no
+  `-l`/`-v`/`-a`, the views now drop to HIGH when there is no CRIT line and say so; `-l`/`-v`
+  without `-s` drill into every section with a hit; `-l 1` still forces CRIT only.
+- The VIEW header said "detail (-v)" for `-vv`; it now names the flag and threshold.
+- COVERAGE "shown here" counted rows from a different view than the one printed.
+- `SeImpersonatePrivilege=not present` was rated CRIT by the potato rule.
+- winPEAS noise demoted: `Folder: None (PATH Injection)`, `DefaultLayouts.xml` regex hits, the
+  PEAS credits box. New HIGH lead: a non-standard `.exe` in a user folder.
 
-## Security hardening
+### Security
 - ReDoS-safe rule regexes, C1 control-character stripping on displayed text, and
   `0600` permissions on files written by `--out-dir` / `--dump-hidden`.
+- Docs deploy moved to `actions/upload-pages-artifact` v4 (v3 is retired and the deploy was
+  failing); `contents: read` by default, Pages write only on the deploy job.
 
-## Section drill-down & quick-wins
+## [1.2.0] - 2026-11-29
+
+### Added
 - Sections turned into real `LINE | SEV | TEXT` tables with `-s`/`--sections` drill-down
   (by index or name substring).
+
+## [1.1.0] - 2026-11-29
+
+### Added
 - `--quick-wins` auto-picks whichever sections have a CRIT-tier hit.
 - Smart auto-context around each hit (pulls in the rest of its flagged block), with
   `-C N` to override; combo-grouped quick wins.
-- "Which view, when" scenario guidance in the docs.
 
-## Packaging
-- Version derived from git so `pipx upgrade` picks up every push and never silently
-  no-ops.
-- pipx package (`peas-triage` / `linpeas-triage` / `winpeas-triage`) plus single-file
-  standalone scripts in `standalone/` for offline/air-gapped use.
+## [1.0.0] - 2026-11-28
 
-## Initial release
+### Added
 - linPEAS/winPEAS log triage: group by privesc category, rank by severity, annotate with
   why/try notes; nothing dropped, integrity re-verified on every run; offline, stdlib
   only. Generic privesc framing (no exam/second-person wording).
+- pipx package (`peas-triage` / `linpeas-triage` / `winpeas-triage`) plus single-file
+  standalone scripts in `standalone/` for offline/air-gapped use.
+
+[Unreleased]: https://github.com/imhasin/peas-triage/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/imhasin/peas-triage/compare/v1.2.0...v2.0.0
+[1.2.0]: https://github.com/imhasin/peas-triage/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/imhasin/peas-triage/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/imhasin/peas-triage/releases/tag/v1.0.0
