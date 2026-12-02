@@ -21,29 +21,10 @@ left to throttle.
 
 ## Benchmark
 
-Measured as **reading burden vs recall**: against one real linPEAS run on a seeded lab
-(Ubuntu 22.04 with 15 planted privesc vectors, built by [imhasin/LocalPrivEsc](https://github.com/imhasin/LocalPrivEsc)'s
-harness), how many lines I have to read, and how many of the 15 vectors show up in those
-lines. Everything here regenerates from [`bench/`](bench/) (`python3 bench/run_bench.py`,
-reading [`bench/results.json`](bench/results.json)); a clean-control run is included too.
-
-| Workflow | Lines to read | Vectors surfaced |
-|---|---:|---:|
-| Raw linPEAS log (read everything) | 1,508 | 14 / 15 |
-| `grep` linPEAS's 95% red/yellow marker | 24 | 8 / 15 |
-| `grep` red + red/yellow | 257 | 14 / 15 |
-| `grep` a keyword list (`pass|key|sudo|…`) | 306 | 8 / 15 |
-| **peas-triage overview** (section map) | **37** | 0 / 15 *(by design — it's the index)* |
-| **peas-triage `--quick-wins`** | **110** | 9 / 15 |
-| **peas-triage `--quick-wins -v`** | **608** | 13 / 15 |
-| **peas-triage `-s <all> -l 2`** (CRIT+HIGH) | **392** | 13 / 15 |
-
-The honest read: peas-triage is a **reader over linPEAS output, not a scanner** — it can't find
-anything linPEAS didn't, and it can't beat the raw log's own recall (14/15; the one nobody
-catches is a root SSH-key backup linPEAS never flags). Its value is the trade curve:
-`--quick-wins -v` reaches 13/15 in ~600 lines versus 1,508 in the raw log (~2.5× less to read),
-and unlike the grep workflows it keeps every hit's original line number, so nothing is lost —
-the 37-line overview tells me where to look before I read a single finding.
+On a seeded lab's linPEAS log (15 planted vectors, 1,508 lines), `--quick-wins` surfaces 12/15 in 120
+lines and `--quick-wins -v` surfaces 14/15 in 633 lines. 14/15 is everything linPEAS itself
+printed. The method, the grep baselines and the caveats are in the
+[benchmark write-up](https://imhasin.github.io/peas-triage/benchmark/).
 
 ## Install
 

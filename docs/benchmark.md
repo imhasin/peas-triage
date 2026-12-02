@@ -32,18 +32,30 @@ how much each workflow puts up on a boring box too.
 | `grep` red + red/yellow | 257 | 14 / 15 |
 | `grep` a keyword list (`pass\|key\|sudo\|…`) | 306 | 8 / 15 |
 | **peas-triage overview** (section map) | **37** | 0 / 15 — *by design, it's the index* |
-| **peas-triage `--quick-wins`** | **110** | 9 / 15 |
-| **peas-triage `--quick-wins -v`** | **608** | 13 / 15 |
-| **peas-triage `-s <all> -l 2`** (CRIT+HIGH) | **392** | 13 / 15 |
+| **peas-triage `--quick-wins`** | **120** | 12 / 15 |
+| **peas-triage `--quick-wins -v`** | **633** | **14 / 15** |
+| **peas-triage `-s <all> -l 2`** (CRIT+HIGH) | **401** | **14 / 15** |
+
+The clean control is unchanged at 46 lines for `--quick-wins`, so no new noise was added.
+Before the December fixes these rows read 9/15 (110 lines), 13/15 (608) and 13/15 (392). The
+benchmark exposed three gaps, all now fixed:
+
+- **V02, `env_keep+=LD_PRELOAD`:** the row was CRIT, but the table clipped long lines from the
+  left, so the evidence at the end of the sudo `Defaults` line was hidden behind
+  `[-a for full text]`. Clipping now keeps a window around the rule match or linPEAS highlight.
+- **V05, a root cron job running a world-writable script:** linPEAS prints the cron line and the
+  `-rwxrwxrwx` listing about 600 lines apart and colours neither. peas-triage now joins them
+  and raises the cron line to CRIT.
+- **V08, a readable `/etc/shadow`:** linPEAS's own check prints the shadow line it read
+  (`Can I read shadow files? ... root:*:...`). That line is now a CRIT rule instead of colour only.
 
 ## Reading it honestly
 
-- **It can't beat the raw log's recall.** The raw log surfaces 14/15 (the one nobody catches —
-  V12 — is a readable root SSH-key backup linPEAS itself never flags). peas-triage tops out at
-  13/15 because it's reading the same output.
-- **The win is the trade curve.** `--quick-wins -v` reaches 13/15 in **~600 lines vs 1,508** in
-  the raw log — about 2.5× less to read for one fewer vector, and that vector is also missed by
-  every grep workflow. The 37-line overview gets you oriented before you read a single finding.
+- **It can't beat the raw log's recall.** The raw log surfaces 14/15. The one nobody catches,
+  V12, is a readable root SSH-key backup that linPEAS itself never flags. peas-triage now
+  matches that ceiling.
+- **The win is the trade curve.** `--quick-wins -v` reaches the same 14/15 in **633 lines vs
+  1,508**, about 2.4× less to read. `--quick-wins` alone gets 12/15 in 120 lines. The 37-line overview gets you oriented before you read a single finding.
 - **Grepping for colour is worse than it looks.** The tight "95% marker" grep is only 24 lines
   but catches 8/15 — it silently drops the uncoloured hits (a world-writable cron script, a
   readable `/etc/shadow`, a password in a web config). peas-triage's structural rules keep those.

@@ -7,6 +7,28 @@ rather than by a hand-maintained version number.
 
 ## [Unreleased]
 
+### Fixed
+- **Evidence hidden by truncation.** Long table rows were cut from the left, so evidence at the
+  end of a line, such as `env_keep+=LD_PRELOAD` in the sudo Defaults, was hidden. Rows now keep a
+  window around the rule match or linPEAS's own highlight.
+- **Root cron running a world-writable script** is now CRIT. The cron line and the `-rwxrwxrwx`
+  listing of its script are correlated across sections.
+- **Readable `/etc/shadow`** (linPEAS's "Can I read shadow files? ... root:*:" line) is now a CRIT
+  rule, not colour only. Root-owned files listed under "Writable root-owned executables" are
+  HIGH.
+- **Quadratic regexes on hostile logs.** Several rules took about 2 s per long repetitive line.
+  A 20 MB crafted log ran for over 10 minutes; it now takes about 5 s. Fixed with bounded gaps
+  and an 8 KiB match window.
+
+### Added
+- `tests/test_detection_regressions.py`:
+  - labelled positive and negative cases for the fixes above
+  - a hostile-line speed test
+  - a standalone-in-sync check
+  - a benchmark gate
+- CI (`.github/workflows/ci.yml`): Python 3.9–3.13 with a coverage gate, plus the standalone copies run in isolation.
+- Benchmark re-run: `--quick-wins` went from 9/15 to 12/15, and `--quick-wins -v` from 13/15 to 14/15. 14/15 is the linPEAS-log ceiling, and clean-control noise is unchanged.
+
 ### Added
 - **Shared cross-tool finding schema** (`--json`, alias for `--format json`): findings are now
   emitted as `{schema_version, tool, tool_version, target, generated_at, findings[]}`, the same
