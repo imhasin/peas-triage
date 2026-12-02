@@ -7,8 +7,11 @@ for `linpeas-triage` / `winpeas-triage` / `python3 linpeas_triage.py` as you lik
 ## Where do I even look?
 
 ```bash
-# The map: one row per section, CRIT/lead counts, status.
+# Full depth: overview map + every section with a CRIT/HIGH/MED hit, with context + notes.
 peas-triage lin.txt
+
+# The map alone: one row per section, CRIT/lead counts, status.
+peas-triage lin.txt --overview
 
 # Table of contents — every section + its max severity, so nothing hides by accident.
 peas-triage lin.txt --toc

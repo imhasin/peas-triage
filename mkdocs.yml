@@ -66,3 +66,5 @@ nav:
   - Recipes: recipes.md
   - Methodology: methodology.md
   - Benchmark: benchmark.md
+  - Development: development.md
+  - Changelog: https://github.com/imhasin/peas-triage/blob/main/CHANGELOG.md

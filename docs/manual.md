@@ -11,7 +11,7 @@ peas-triage [-m {auto,linux,windows}] [-l {1,2,3,4}] [-v] [-a]
             [--color {auto,always,never}] [--no-notes] [--toc]
             [--list-categories] [--dump-hidden FILE] [--out-dir DIR]
             [--format {text,json,markdown}] [--json] [--report]
-            [--encoding ENCODING] [--selftest] [file]
+            [--overview] [--encoding ENCODING] [--selftest] [file]
 ```
 
 `file` is the saved linPEAS/winPEAS output (`-` = stdin; a `.json` is treated as `peas2json`
@@ -25,17 +25,21 @@ there is nothing here to throttle.
 
 ## The views
 
-The default view is the **overview**; `-s` / `--quick-wins` turn it into a per-line table.
-`-l`/`-v`/`-a` only change the severity *threshold* inside whichever view is active — they
-never delete anything.
+With no flags you get the **full-depth view**: the overview map on top, then every section that
+has a CRIT/HIGH/MED hit, with context and `↳ why / try` notes (level 3). A log with no CRIT line
+still shows its HIGH/MED leads. Flags only narrow or widen that: `--overview` gives the map
+alone, `-s` / `--quick-wins` give a per-line table for chosen sections. `-l`/`-v`/`-a` only
+change the severity *threshold* inside whichever view is active — they never delete anything.
+Each hit shows `L<n>`, its line number in the original file (for `sed -n <n>p lin.txt`), and,
+once per kind, a `↳ why | try: …` hint.
 
-### Overview (no `-s`)
+### Overview (`--overview`)
 
 One row per section (an attack-path combo), with a CRIT count, a HIGH/MED lead count and a
-status. Always this compact — `-v` is a no-op here.
+status (`QUICK WIN ×N` / `leads only` / `clear`). Always this compact — `-v` is a no-op here.
 
 ```console
-$ peas-triage lin.txt
+$ peas-triage lin.txt --overview
   # | SECTION                                               | CRIT | HIGH/MED | STATUS
   --+-------------------------------------------------------+------+----------+-------------
   1 | Direct privesc primitive (sudo / SUID / capabilities) | 6    | 4/11     | QUICK WIN x6
@@ -81,7 +85,7 @@ notes.
 $ peas-triage lin.txt -s cred -v
 === Credential reuse (found creds -> su / ssh / service) ===
   -- Searching passwords in history files --
-    1404 | CRIT | /home/lowpriv/.bash_history:mysql -u root -pHistPass2024! -h 127.0.0.1
+    1404 | CRIT | /home/lowpriv/.bash_history:mysql -u root -p<password> -h 127.0.0.1
       ↳ password on a command line (cron / process / history) | try: reuse it: su <user>, ssh <user>@host, root, other services
 ```
 
@@ -90,11 +94,13 @@ $ peas-triage lin.txt -s cred -v
 | Flag | Argument | Effect |
 |---|---|---|
 | `-m`, `--mode` | `auto`\|`linux`\|`windows` | force the ruleset/section model (default: auto-detect from the log) |
+| *(no flags)* | — | full depth: overview map + every section with a CRIT/HIGH/MED hit, with context + notes |
+| `--overview` | — | narrow to the compact one-row-per-section map |
 | `-s`, `--sections` | `SEC` | drill into section(s): 1-based index or name substring (comma list / repeatable) |
 | `--quick-wins` | — | auto-pick sections with a CRIT-tier hit and drill into just those |
 | `--list-sections` | — | print the numbered sections (attack-path combos) for this mode, then exit |
 | `-v`, `--verbose` | *(stackable)* | with `-s`/`--quick-wins`: add context + notes. Alone: raise the level (`-v`=2, `-vv`=3, `-vvv`=4) |
-| `-l`, `--level` | `1`–`4` | set the severity threshold directly: 1=CRIT, 2=+HIGH, 3=+MED, 4=ALL |
+| `-l`, `--level` | `1`–`4` | set the severity threshold directly: 1=CRIT, 2=+HIGH, 3=+MED, 4=ALL (with a narrowing flag the default is CRIT, or HIGH when the log has no CRIT line) |
 | `-a`, `--all` | — | level 4; also switches to the legacy full raw dump |
 | `-C`, `--context` | `N` | fixed N-line context window instead of smart auto-context (`-C 0` = none) |
 | `--toc` | — | every section, line count, max severity — then exit |
@@ -120,9 +126,9 @@ deleted, lower lines are just hidden** (and reported in COVERAGE):
 
 | Level | Set by | Shows |
 |---|---|---|
-| 1 (default) | — | **CRIT**: linPEAS red-on-yellow ("95% PE vector") + strong rule hits |
+| 1 | `-l 1` / `--quick-wins` | **CRIT**: linPEAS red-on-yellow ("95% PE vector") + strong rule hits |
 | 2 | `-v` / `-l 2` | + **HIGH**: plain red |
-| 3 | `-vv` / `-l 3` | + **MED**: yellow / weak rule hits |
+| 3 (default with no flags) | `-vv` / `-l 3` | + **MED**: yellow / weak rule hits |
 | 4 | `-vvv` / `-a` / `-l 4` | **ALL**: every line, original wording |
 
 ## Sections = attack-path combos
@@ -214,3 +220,14 @@ $ peas-triage lin.txt --quick-wins --report > report.md
 
 `--out-dir`'s `report.md` is the comprehensive version (every content line), matching
 `findings.json` in that same directory.
+
+## Limits
+
+- Severity is only as good as the colours and the rule list. The rules are regex lists near the
+  top of `src/peas_triage/engine.py` (add your own with `rule(...)`). Sanity-check CRIT hits;
+  INFO is not "safe", just uncoloured.
+- Section detection targets linPEAS and winPEAS-ng (`╔═╣ title`, old `É═¹`). `.bat` winPEAS
+  output isn't sectioned, but all lines are kept and the rules still run.
+- Kernel/CVE lines are hints; confirm version ranges.
+- The benchmark corpus is synthetic (one seeded lab). It measures reading burden, not absolute
+  detection rate on real-world shares.

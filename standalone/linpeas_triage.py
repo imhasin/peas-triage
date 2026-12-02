@@ -16,7 +16,7 @@ NO-DATA-LOSS GUARANTEE
 """
 import argparse, collections, io, json, os, re, sys
 
-__version__ = "1.2.0"  # standalone copies show this; installed builds use the git-derived version below
+__version__ = "2.0.0"  # standalone copies show this; installed builds use the git-derived version below
 try:
     from importlib.metadata import version as _pkg_version
     __version__ = _pkg_version("peas-triage")

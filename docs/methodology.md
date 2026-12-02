@@ -21,12 +21,14 @@ missing.
 ## 2. Orient — the overview
 
 ```bash
-peas-triage lin.txt
+peas-triage lin.txt             # full depth, map on top
+peas-triage lin.txt --overview  # the map alone
 ```
 
 One row per section tells you which attack paths have a quick win (`QUICK WIN ×N`), which have
-only leads, and which are clear. It's a 37-line map regardless of how big the log is. Read it
-first; don't open a finding yet.
+only leads, and which are clear. The map is about 37 lines regardless of how big the log is.
+With no flags it sits on top of the full-depth view; `--overview` prints it alone. Read it
+first before opening a finding.
 
 ## 3. Act — the quick wins
 
@@ -75,7 +77,7 @@ peas-triage lin.txt --quick-wins --report > report.md       # SysReptor/Obsidian
 
 | Situation | Flag |
 |---|---|
-| Just captured a log, don't know where to look | *(no flags — the overview)* |
+| Just captured a log, don't know where to look | *(no flags: map plus every CRIT/HIGH/MED section)*; `--overview` for the map alone |
 | Ready to act on the obvious wins | `--quick-wins` (`-v` for context) |
 | Want one specific area | `-s <name\|index>` (`-v`/`-vv` to go deeper) |
 | Worried the overview skipped something | `--toc` |
