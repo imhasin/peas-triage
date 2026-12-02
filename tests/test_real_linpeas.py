@@ -77,3 +77,70 @@ def test_section_view_matches_category_view_integrity():
     cat = run(str(FIX), "--view", "category", "--color", "never")
     sec = run(str(FIX), "--view", "section", "--color", "never")
     assert "integrity          : OK" in cat and "integrity          : OK" in sec
+
+
+# --- shared finding schema (--format json / --json / --report) ------------
+
+def run_raw(*argv):
+    """Like run(), but without ANSI stripping - for --format json/markdown, which never emit colour."""
+    out = io.StringIO()
+    try:
+        with redirect_stdout(out):
+            eng.main(list(argv))
+    except SystemExit:
+        pass
+    return out.getvalue()
+
+
+def test_format_json_matches_shared_schema():
+    import json
+    out = run_raw(str(FIX), "--format", "json", "--quick-wins")
+    doc = json.loads(out)
+    assert doc["schema_version"] == "1.0"
+    assert doc["tool"] == "peas-triage"
+    assert doc["target"]  # hostname parsed from the real capture, or the file path
+    assert doc["findings"]
+    for f in doc["findings"]:
+        assert f["severity"] in ("critical", "high", "medium", "low", "info")
+        assert isinstance(f["evidence"], dict) and "line" in f["evidence"]
+
+
+def test_json_flag_is_an_alias_for_format_json():
+    import json
+    a = json.loads(run_raw(str(FIX), "--format", "json", "-a"))
+    b = json.loads(run_raw(str(FIX), "--json", "-a"))
+    assert [f["evidence"]["line_no"] for f in a["findings"]] == [f["evidence"]["line_no"] for f in b["findings"]]
+
+
+def test_report_flag_is_an_alias_for_format_markdown():
+    strip_ts = lambda s: re.sub(r"\*\*Generated:\*\* \S+", "**Generated:** X", s)
+    a = run_raw(str(FIX), "--format", "markdown", "--quick-wins")
+    b = run_raw(str(FIX), "--report", "--quick-wins")
+    assert strip_ts(a) == strip_ts(b)
+    assert a.startswith("# peas-triage findings report")
+
+
+def test_report_markdown_groups_by_category_and_includes_recommendation():
+    out = run_raw(str(FIX), "--report", "-s", "cred", "-v")
+    assert out.count("## ") >= 1
+    assert "### L" in out
+    assert "**Severity:**" in out
+    assert "**Evidence:**" in out
+
+
+def test_mode_selection_feeds_the_same_schema():
+    import json
+    lin = json.loads(run_raw(str(FIX), "--json", "-m", "linux", "--quick-wins"))
+    auto = json.loads(run_raw(str(FIX), "--json", "-m", "auto", "--quick-wins"))
+    assert lin["tool"] == auto["tool"] == "peas-triage"
+    assert [f["evidence"]["line_no"] for f in lin["findings"]] == [f["evidence"]["line_no"] for f in auto["findings"]]
+
+
+def test_help_mentions_passive_offline():
+    out = io.StringIO()
+    try:
+        with redirect_stdout(out):
+            eng.main(["--help"])
+    except SystemExit:
+        pass
+    assert "PASSIVE" in out.getvalue() or "passive" in out.getvalue().lower()

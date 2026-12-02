@@ -10,11 +10,18 @@ peas-triage [-m {auto,linux,windows}] [-l {1,2,3,4}] [-v] [-a]
             [--quick-wins] [--cat CAT] [--section SECTION] [--grep GREP]
             [--color {auto,always,never}] [--no-notes] [--toc]
             [--list-categories] [--dump-hidden FILE] [--out-dir DIR]
-            [--format {text,json}] [--encoding ENCODING] [--selftest] [file]
+            [--format {text,json,markdown}] [--json] [--report]
+            [--encoding ENCODING] [--selftest] [file]
 ```
 
 `file` is the saved linPEAS/winPEAS output (`-` = stdin; a `.json` is treated as `peas2json`
 output — the raw log is more complete, so prefer it).
+
+**100% passive/offline against the target.** peas-triage only reads an already-saved
+linPEAS/winPEAS text capture (or stdin) — it never opens a connection, re-runs linPEAS/winPEAS,
+or touches the target itself; `-m` only picks the ruleset/section model used to read that saved
+text. Any noise/footprint on the target happened when linPEAS/winPEAS itself ran there, so
+there is nothing here to throttle.
 
 ## The views
 
@@ -99,8 +106,10 @@ $ peas-triage lin.txt -s cred -v
 | `--color` | `auto`\|`always`\|`never` | keep linPEAS's original colours through a pipe (`… | less -R`) |
 | `--no-notes` | — | hide the `↳ why / try` annotations |
 | `--dump-hidden` | `FILE` | write every line hidden by the current view (with original line numbers) to `FILE` |
-| `--out-dir` | `DIR` | write `level1..4.txt`, `full_by_section.txt`, `findings.json` |
-| `--format` | `text`\|`json` | machine-readable output: every line with its section, severity and a `shown` flag |
+| `--out-dir` | `DIR` | write `level1..4.txt`, `full_by_section.txt`, `findings.json`, `report.md` |
+| `--format` | `text`\|`json`\|`markdown` | `text` (default); `json` = shared cross-tool finding schema; `markdown` = the same findings as a SysReptor/Obsidian-ready report |
+| `--json` | — | shorthand for `--format json` |
+| `--report` | — | shorthand for `--format markdown` |
 | `--encoding` | `ENC` | force input encoding (e.g. `cp437`, `utf-16`) |
 | `--selftest` | — | run the built-in self-test and exit |
 
@@ -158,3 +167,50 @@ Colour is one input, not the verdict:
 
 Every hit shows `L<n>` (its line number in the original file) and, once per kind, a
 `↳ why | try: …` hint.
+
+## Shared finding schema (`--json` / `--format json`)
+
+`--json` (alias for `--format json`) and `--out-dir`'s `findings.json` both emit the same
+schema, shared verbatim across imhasin's tools so output from any of them can be merged:
+
+```jsonc
+{
+  "schema_version": "1.0",
+  "tool": "peas-triage",
+  "tool_version": "1.3.0",                 // installed package version; "0.0.0+unknown" if unavailable
+  "target": "WS01",                        // hostname parsed from the log header, else the input path, else "stdin"
+  "generated_at": "2026-01-01T00:00:00Z",
+  "findings": [
+    {
+      "target": "WS01",
+      "finding_type": "sudo-nopasswd",     // slug: the rule id that fired, or a slug of the privesc category
+      "severity": "critical",              // critical | high | medium | low | info (this engine never emits "low")
+      "evidence": {"line": "(root) NOPASSWD: /usr/bin/find", "line_no": 826},
+      "timestamp": "2026-01-01T00:00:00Z",
+      "description": "sudo rule that needs no password",       // the tool's own why note, when present
+      "recommendation": "match each allowed binary on GTFOBins (sudo); ...",  // the try note, when present
+      "metadata": {"line_no": 826, "section": "...", "category": "Sudo"}
+    }
+  ]
+}
+```
+
+`--json`/`--format json` reports exactly the lines the equivalent text view would show for the
+same `-l`/`-v`/`-s`/`--quick-wins`/`--cat`/`--section`/`--grep` options — pair it with
+`--quick-wins` or `-a` the same way you would for the text view. `--out-dir`'s `findings.json`
+is the comprehensive version instead (every content line, matching `level4.txt`), for the
+offline/no-data-loss bundle.
+
+## Markdown findings report (`--report` / `--format markdown`)
+
+`--report` (alias for `--format markdown`) renders the same findings as a Markdown report —
+one heading per finding, grouped by privesc category then severity (highest first), with
+target/severity/section/evidence/description/recommendation — designed to paste straight into
+a SysReptor finding/section or an Obsidian vault note:
+
+```console
+$ peas-triage lin.txt --quick-wins --report > report.md
+```
+
+`--out-dir`'s `report.md` is the comprehensive version (every content line), matching
+`findings.json` in that same directory.

@@ -50,3 +50,70 @@ def test_analyze_red_is_high_severity():
 def test_gtfobins_set_has_core_binaries():
     for b in ("find", "vim", "python3", "awk", "tar", "nmap"):
         assert b in eng.GTFO
+
+
+# --- shared finding schema -------------------------------------------------
+
+def test_slugify_basic():
+    assert eng.slugify("Writable/Perms") == "writable-perms"
+    assert eng.slugify("OS/Kernel/Exploits") == "os-kernel-exploits"
+    assert eng.slugify("") == "finding"
+    assert eng.slugify(None) == "finding"
+
+
+def test_schema_tool_version_has_a_sane_fallback():
+    v = eng.schema_tool_version()
+    assert isinstance(v, str) and v
+
+
+def test_detect_hostname_plain_and_ansi():
+    assert eng.detect_hostname("Hostname: WS01\nmore text") == "WS01"
+    assert eng.detect_hostname("\x1b[1;37mHostname: \x1b[0mefade9b68c36\nabc") == "efade9b68c36"
+    assert eng.detect_hostname("System hostname: db01.local") == "db01.local"
+    assert eng.detect_hostname("COMPUTERNAME=WS01\n") == "WS01"
+    assert eng.detect_hostname("no hostname anywhere in here") is None
+
+
+def test_detect_hostname_only_scans_the_head():
+    # a hostname line far past HOSTNAME_SCAN_MAX must not be found (keeps the scan bounded)
+    text = ("x" * (eng.HOSTNAME_SCAN_MAX + 100)) + "\nHostname: toolate\n"
+    assert eng.detect_hostname(text) is None
+
+
+def test_resolve_target_prefers_hostname_then_file_then_stdin():
+    assert eng.resolve_target("lin.txt", "Hostname: WS01\n") == "WS01"
+    assert eng.resolve_target("lin.txt", "no hostname here") == "lin.txt"
+    assert eng.resolve_target("-", "no hostname here") == "stdin"
+
+
+def test_md_fence_grows_past_any_backtick_run_in_text():
+    assert eng.md_fence("plain text") == "```"
+    assert "`" * 4 not in "a``b"  # sanity
+    fence = eng.md_fence("a```b")
+    assert fence not in "a```b"
+    assert len(fence) == 4
+
+
+def test_build_schema_doc_shape():
+    text = open(str(Path(__file__).parent.parent / "src" / "peas_triage" / "samples" / "linpeas_sample.txt"),
+                encoding="utf-8").read()
+    m = eng.parse(text, "linux")
+    lines = eng.findings_all(m)
+    doc = eng.build_schema_doc("linux", "lin.txt", lines)
+    assert doc["schema_version"] == "1.0"
+    assert doc["tool"] == "peas-triage"
+    assert isinstance(doc["tool_version"], str) and doc["tool_version"]
+    assert doc["target"] == "lin.txt"
+    assert "T" in doc["generated_at"] and doc["generated_at"].endswith("Z")
+    assert isinstance(doc["findings"], list) and doc["findings"]
+    crit = [f for f in doc["findings"] if f["severity"] == "critical"]
+    assert crit, "expected at least one critical finding in the linpeas sample"
+    f = crit[0]
+    assert f["target"] == "lin.txt"
+    assert set(["finding_type", "severity", "evidence", "timestamp", "metadata"]) <= set(f)
+    assert isinstance(f["evidence"], dict) and "line" in f["evidence"] and "line_no" in f["evidence"]
+    assert f["metadata"]["line_no"] == f["evidence"]["line_no"]
+    assert f["severity"] in ("critical", "high", "medium", "low", "info")
+    # finding_type is a plain slug: lowercase, digits, hyphens only
+    import re as _re
+    assert _re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", f["finding_type"])

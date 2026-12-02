@@ -62,11 +62,15 @@ peas-triage lin.txt -a                 # everything, every line, raw
 ## Keep a copy / feed another tool
 
 ```bash
-# level1-4.txt + full_by_section.txt + findings.json in one dir.
+# level1-4.txt + full_by_section.txt + findings.json + report.md in one dir.
 peas-triage lin.txt --out-dir triage/
 
-# Machine-readable: every line with section, severity, and a shown flag.
-peas-triage lin.txt --format json > findings.json
+# Shared cross-tool finding schema (schema_version/tool/target/findings[]).
+peas-triage lin.txt --quick-wins --json > findings.json
+peas-triage lin.txt --quick-wins --format json > findings.json   # same thing
+
+# Markdown findings report, SysReptor/Obsidian-ready - same findings as --json.
+peas-triage lin.txt --quick-wins --report > report.md
 
 # Save every line the current view hides (with original line numbers).
 peas-triage lin.txt --quick-wins --dump-hidden hidden.txt

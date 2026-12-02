@@ -66,3 +66,19 @@ def test_synthetic_winpeas_integrity():
     out = run(SYNTH, "--color", "never")
     m = re.search(r"integrity\s+:\s+OK - level-4 render contains every input line \((\d+)/(\d+)\)", out)
     assert m and m.group(1) == m.group(2)
+
+
+def test_synthetic_winpeas_json_schema_and_hostname_target():
+    import json
+    out = run(SYNTH, "-a", "--format", "json")
+    doc = json.loads(out)
+    assert doc["tool"] == "peas-triage"
+    assert doc["target"] == "WS01"  # parsed from "Hostname: WS01" in the synthetic header
+    types = {f["finding_type"] for f in doc["findings"]}
+    assert any("tok" in t for t in types)
+
+
+def test_synthetic_winpeas_report_markdown():
+    out = run(SYNTH, "-a", "--report")
+    assert out.startswith("# peas-triage findings report")
+    assert "Token Privileges" in out

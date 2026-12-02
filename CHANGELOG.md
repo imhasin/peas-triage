@@ -8,6 +8,26 @@ rather than by a hand-maintained version number.
 ## [Unreleased]
 
 ### Added
+- **Shared cross-tool finding schema** (`--json`, alias for `--format json`): findings are now
+  emitted as `{schema_version, tool, tool_version, target, generated_at, findings[]}`, the same
+  shape used across imhasin's tool suite, so output from different tools can be merged. Each
+  finding carries `target`, `finding_type` (a rule-id/category slug), `severity`
+  (critical/high/medium/low/info), `evidence` (`{line, line_no}`), `timestamp`, and optional
+  `description`/`recommendation` (the tool's existing why/try notes) plus `metadata`
+  (`line_no`/`section`/`category`). `target` is a hostname parsed from the linPEAS/winPEAS
+  header when present, else the input path, else `"stdin"`. `tool_version` comes from
+  `importlib.metadata`, falling back to `"0.0.0+unknown"`. `--format json` now emits this shape
+  (replacing the previous ad hoc `{mode, total_lines, level, integrity, lines[...]}` document);
+  `-m/--mode` selection and `--out-dir`'s `findings.json` both map onto the same schema.
+- **`--report` / `--format markdown`**: a Markdown findings report over the same shared
+  findings - one heading per finding, grouped by privesc category then severity, with
+  target/severity/section/evidence/description/recommendation - formatted to paste straight
+  into a SysReptor finding/section or an Obsidian vault note. `--out-dir` now also writes
+  `report.md` alongside `findings.json`.
+- **Passive/offline note**: `-h`/usage and the docs site now state explicitly that peas-triage
+  is 100% passive/offline against the target - it only ever reads an already-saved
+  linPEAS/winPEAS capture (or stdin) and never touches the target itself; any noise/footprint
+  happened when linPEAS/winPEAS ran there, not here.
 - **Benchmark harness** (`bench/`): reading-burden-vs-recall comparison of peas-triage
   against reading the raw linPEAS log and three grep workflows, on a seeded linPEAS run
   (15 planted privesc vectors from the LocalPrivEsc lab + a clean control). Regenerates

@@ -13,6 +13,12 @@ for linPEAS's red/yellow colour misses the uncoloured hits, and `peas2json` thro
 log's own verdicts — peas-triage keeps the verdicts, cuts the reading, and never hides a line
 from me.
 
+**100% passive/offline against the target.** peas-triage only ever reads an already-saved
+linPEAS/winPEAS text capture (or stdin) — it never opens a connection, re-runs linPEAS/winPEAS,
+or touches the box itself. Whatever noise/footprint the engagement generated happened when
+linPEAS/winPEAS ran there; this tool is a reader over what they already captured, with nothing
+left to throttle.
+
 ## Benchmark
 
 Measured as **reading burden vs recall**: against one real linPEAS run on a seeded lab
@@ -126,8 +132,9 @@ Quick flag summary:
 | `--toc` | every section, line count, max severity — then exit |
 | `--list-sections` | numbered sections for `-s`, then exit |
 | `--grep REGEX` | search the whole log (legacy raw view) |
-| `--out-dir DIR` | write level1–4, section view, `findings.json` |
-| `--format json` | machine-readable, every line with a `shown` flag |
+| `--out-dir DIR` | write level1–4, section view, `findings.json`, `report.md` |
+| `--format json` (or `--json`) | shared cross-tool finding schema (`schema_version`/`tool`/`tool_version`/`target`/`generated_at`/`findings[]`) |
+| `--format markdown` (or `--report`) | same findings as a SysReptor/Obsidian-ready Markdown report |
 | `--color {auto,always,never}` | keep linPEAS's colours through a pipe (`… | less -R`) |
 
 See the [manual](https://imhasin.github.io/peas-triage/manual/) for the rest (`-a`, `--cat`,
@@ -145,8 +152,10 @@ A real triage goes overview → quick-wins → drill, not line-by-line:
 4. **Worried the overview skipped something** → `--toc` lists every section with its line count
    and max severity, so nothing hides.
 5. **Hunting one string across the whole log** → `--grep 'mysql|backup'`.
-6. **Keep a copy** → `--out-dir out/` (level1–4 + `findings.json`) or `--format json`; colour
-   stripped by a pipe → `--color always`.
+6. **Keep a copy** → `--out-dir out/` (level1–4 + `findings.json` + `report.md`) or `--format
+   json`/`--json`; colour stripped by a pipe → `--color always`.
+7. **Feed a report tool** → `--report` (or `--format markdown`) writes a SysReptor/Obsidian-ready
+   Markdown findings report, same findings as `--json`.
 
 ## Limits
 
