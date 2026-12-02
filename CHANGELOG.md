@@ -7,6 +7,19 @@ latest `vX.Y.Z` git tag (plus commits since); the standalone scripts carry the r
 
 ## [Unreleased]
 
+### Changed
+- **Readable `/etc/shadow` (or `/etc/passwd`) backups now rank CRIT, not HIGH.** A readable
+  `shadow.bak`/`shadow.old`/`passwd.backup` is a near-game-over primitive (crack the root hash
+  offline), so it belongs in the quick-wins view. The match is tightened to real backup suffixes
+  (`.bak/.old/.backup/.save/.orig/.copy/.dump`) so the distro's non-readable rotated `/etc/shadow-`
+  and dpkg package names in logs no longer trip it.
+- **Version-named SUID / sudo GTFOBins binaries now rank CRIT.** A version suffix
+  (`screen-4.5.0`, `exim-4.x`) hid both the GTFOBins match and the "pinned version = likely a
+  known-vulnerable build" signal; the name is now version-stripped before the GTFOBins check
+  (`suid-gtfo-ver` / `sudo-gtfo-ver`), and a standard-dir SUID with a version suffix but no
+  GTFOBins hit is flagged as a searchsploit lead (`suid-ver`). Found during a live-lab evaluation
+  against OSCP-style privesc writeups (`screen-4.5.0`, CVE-2017-5618).
+
 ## [2.0.0] - 2026-12-02
 
 **Major release.** What broke for anyone scripting against 1.x:

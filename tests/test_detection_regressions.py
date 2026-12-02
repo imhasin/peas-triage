@@ -48,6 +48,20 @@ CASES = [
      "uid=1000", "grp-docker", 2),
     ("grp-none", [HDR % "My user", "uid=1000(lowpriv) gid=1000(lowpriv) groups=1000(lowpriv)"],
      "uid=1000", None, 0),
+    # OSCP-solve lab: a version suffix hid the GTFOBins match and the "known-vuln build" signal.
+    ("suid-version-gtfo", [HDR % "SUID - Check easy privesc, exploits and write perms",
+                           "-rwsr-xr-x 1 root root 27K Dec  2 16:39 /usr/bin/screen-4.5.0  --->  GNU_Screen"],
+     "screen-4.5.0", "suid-gtfo-ver", 3),
+    # a plain stock SUID with no version suffix must NOT be dragged up by the version rules
+    ("suid-stock-still-stock", [HDR % "SUID - Check easy privesc, exploits and write perms",
+                                "-rwsr-xr-x 1 root root 68K Mar 14  2024 /usr/bin/passwd"],
+     "/usr/bin/passwd", None, 0),
+    # OSCP-solve lab: a readable shadow backup is near-game-over, not a mid-tier cred file.
+    ("shadow-backup-crit", [HDR % "Searching backup files", "-rw-r--r-- 1 root root 555 Dec  2 16:39 /var/backups/shadow.bak"],
+     "/var/backups/shadow.bak", "shadow-backup", 3),
+    # the distro's stock rotated /etc/shadow- (not a readable copy, no hashes for us) must stay quiet
+    ("shadow-rotated-not-crit", [HDR % "Interesting writable files", "/etc/shadow-"],
+     "/etc/shadow-", None, 0),
 ]
 
 
@@ -59,6 +73,15 @@ def test_detection_case(case, lines, needle, rule, sev):
     else:
         assert L.rule_id == rule, (case, L.rule_id)
         assert L.sev >= sev
+
+
+def test_sudo_version_named_gtfobin_tagged_crit():
+    """A version-named sudo-allowed GTFOBins binary (screen-4.5.0 -> screen) keeps the CRIT
+    severity and adds the version/GTFOBins note, even though the generic sudo-nopasswd rule
+    also claims the line's rule_id."""
+    L = line(parse([HDR % "Checking 'sudo -l', sudoers files", "(root) NOPASSWD: /usr/bin/screen-4.5.0"]), "screen-4.5.0")
+    assert "sudo-gtfo-ver" in L.tags
+    assert L.sev >= 3
 
 
 def test_long_line_clip_keeps_the_evidence():
