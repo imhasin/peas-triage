@@ -50,7 +50,7 @@ CHECK_NAMES = {"Sudo": "sudo -l rights", "SUID/SGID": "SUID/SGID + GTFOBins", "C
 ANSI_ANY = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Za-z0-9]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # C0 + DEL + C1 (0x9b = 8-bit CSI)
-MAX_MATCH_LEN = 65536                                    # rule regexes only look at the first 64 KiB of a line
+MAX_MATCH_LEN = 8192                                     # rule regexes only look at the first 8 KiB of a line (bounds worst-case regex cost)
 
 HDR_RE = re.compile(r"^\s*[╔É][═Í]{2,}[╣¹]\s*(.*?)\s*$")
 CHAP_RE = re.compile(r"^\s*[═Í]{3,}[╣¹]\s*(.+?)\s*[╠Ì]\s*[═Í]{3,}\s*$")
@@ -185,7 +185,7 @@ rule("aws-iam", "any", "Containers/Cloud", 3, r"\"(?:AccessKeyId|SecretAccessKey
      "export AWS_ACCESS_KEY_ID/SECRET/SESSION_TOKEN; aws sts get-caller-identity; enumerate S3/IAM (expires soon)")
 rule("sudo-chroot", "linux", "Sudo", 3, r"(?i)CVE-2025-32463\s+upstream candidate|CVE-2021-3156\s+upstream candidate", "sudo version inside a local-root CVE range (default config, no sudoers rule needed)",
      "check exact version (sudo -V); chroot bug: sudo -R <dir> with fake nsswitch.conf + malicious libnss; Baron Samedit: sudoedit -s", "18.4", sec="sudo")
-rule("yes-answer", "linux", "Writable/Perms", 3, r"(?i)(?:writable|can i|container|docker|sudo|passwordless|nopasswd|privileged).*\.{3,}\s*(?:yes|true)\b",
+rule("yes-answer", "linux", "Writable/Perms", 3, r"(?i)(?:writable|can i|container|docker|sudo|passwordless|nopasswd|privileged).{0,512}?\.{3,}\s*(?:yes|true)\b",
      "a linPEAS yes/no check came back YES", "read that sub-check's section")
 rule("cron-wild", "any", "Cron/Tasks", 2, r"(?i)\b(?:tar|rsync|chown|chmod|zip|7z)\b[^#\n]*\s\*", "wildcard in scheduled command",
      "create files named like flags: --checkpoint=1 / --checkpoint-action=exec=sh x.sh", "18.2")
@@ -193,12 +193,17 @@ rule("cron-userdir", "any", "Cron/Tasks", 2, r"(?i)(?:^|\s)(?:/tmp|/dev/shm|/var
      "scheduled job runs script from a commonly writable location", "ls -l the script + parent dir; append reverse shell; confirm with pspy", "18.2", sec=r"cron|timer|systemd")
 rule("cron-line", "linux", "Cron/Tasks", 1, r"^\s*[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+[\d*/,-]+\s+\S", "cron entry", "who runs it, what path (relative? writable? PATH hijack?)", "18.2", sec="cron")
 rule("writable-generic", "any", "Writable/Perms", 1, r"(?i)\bwritable\b|\bwriteable\b|world[- ]writable|you (?:can|have) write", "something is writable", "who consumes it with higher privilege?")
-rule("writable-crit-file", "linux", "Writable/Perms", 3, r"-[r-][w-][x-][r-][w-][x-][r-]w[x-]\s.*?/etc/(?:passwd|shadow|sudoers|crontab|ld\.so\.preload|cron\.d/\S*|sudoers\.d/\S*)",
+rule("writable-crit-file", "linux", "Writable/Perms", 3, r"-[r-][w-][x-][r-][w-][x-][r-]w[x-]\s.{0,512}?/etc/(?:passwd|shadow|sudoers|crontab|ld\.so\.preload|cron\.d/\S*|sudoers\.d/\S*)",
      "world-writable critical /etc file", "passwd: add uid 0 user (openssl passwd -1); sudoers: add NOPASSWD", "18.5")
-rule("shadow-readable", "linux", "Credentials", 3, r"-[r-][w-][x-][r-][w-][x-]r[w-][x-]\s.*?\s/etc/shadow\b", "/etc/shadow world-readable", "unshadow + john/hashcat -m 1800", "18.5")
-rule("sysd-writable", "linux", "Services", 3, r"(?i)(?:writable|writeable).*?\.(?:service|timer|socket)\b|\.(?:service|timer|socket)\b.*?(?:writable|writeable)",
+rule("shadow-readable", "linux", "Credentials", 3, r"-[r-][w-][x-][r-][w-][x-]r[w-][x-]\s.{0,512}?\s/etc/shadow\b", "/etc/shadow world-readable", "unshadow + john/hashcat -m 1800", "18.5")
+rule("shadow-read-check", "linux", "Credentials", 3, r"(?i)can i read shadow files\?.*?\b[a-z_][\w.-]*:[^:\s]*:\d*:",
+     "linPEAS read /etc/shadow (or a shadow file) as this user", "unshadow + john/hashcat -m 1800 (sha512crypt) / -m 7400 (sha256crypt)", "18.5")
+rule("writable-root-exe", "linux", "Writable/Perms", 2, r"^\s*-\S{9}\s+\d+\s+root\s+\S+\s.*\s/\S+",
+     "root-owned file you can modify", "who runs it as root? (cron, service, sudo rule) -> append a payload", "18.2",
+     sec=r"writable root-owned|root-owned.*(?:modify|writ)")
+rule("sysd-writable", "linux", "Services", 3, r"(?i)(?:writable|writeable).{0,512}?\.(?:service|timer|socket)\b|\.(?:service|timer|socket)\b.{0,512}?(?:writable|writeable)",
      "writable systemd unit", "edit ExecStart -> payload; systemctl daemon-reload + restart if allowed, else wait for reboot/timer", "18.2")
-rule("path-writable", "linux", "Writable/Perms", 2, r"(?i)(?:writable|writeable).*\bPATH\b|\bPATH\b.*(?:writable|writeable)|PATH=[^\n]*(?:^|[=:])(?:\.|)(?::|$)",
+rule("path-writable", "linux", "Writable/Perms", 2, r"(?i)(?:writable|writeable).{0,512}?\bPATH\b|\bPATH\b.{0,512}?(?:writable|writeable)|PATH=[^\n]*(?:^|[=:])(?:\.|)(?::|$)",
      "writable / dot / empty entry in PATH", "drop a same-named binary ahead of the real one used by a root script/SUID", "18.3")
 rule("hash", "any", "Credentials", 3, r"\$(?:1|2[abxy]|5|6|y)\$[./A-Za-z0-9$,=]{20,}", "password hash", "john / hashcat (-m 1800 sha512crypt, 500 md5crypt, 3200 bcrypt, 1500 des)", "18.5")
 rule("passwd-hash", "linux", "Credentials", 3, r"^[a-z_][\w.-]*:(?!x:|\*:|!:|!!:|:)[^:\s]{8,}:\d+:\d+:", "hash stored inside /etc/passwd (or shadow line)", "crack it, or just overwrite if writable", "18.5")
@@ -209,9 +214,9 @@ rule("pass-assign", "any", "Credentials", 1, r"(?i)(?:pass(?:word|wd)?|pwd|secre
 rule("url-creds", "any", "Credentials", 2, r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[\w.-]+", "credentials embedded in URL", "reuse against the host and others")
 rule("aws", "any", "Credentials", 3, r"\bAKIA[0-9A-Z]{16}\b|aws_secret_access_key", "AWS key material", "aws sts get-caller-identity")
 rule("history", "linux", "Credentials", 1, r"(?i)\.(?:bash|zsh|mysql|psql|python|sh)_history|\.lesshst|\.viminfo", "shell/db history file", "grep -i 'pass\\|-p ' it", "18.5")
-rule("grp-docker", "linux", "Containers/Cloud", 3, r"uid=\d+\([^)]*\).*groups=.*\b(?:docker|lxd|lxc|disk)\b", "member of root-equivalent group (docker/lxd/disk)",
+rule("grp-docker", "linux", "Containers/Cloud", 3, r"uid=\d+\([^)]{0,64}\)\s+gid=\d+\([^)]{0,64}\)\s+groups=\S{0,2048}?\b(?:docker|lxd|lxc|disk)\b", "member of root-equivalent group (docker/lxd/disk)",
      "docker run -v /:/mnt --rm -it alpine chroot /mnt sh ; lxd image import ; debugfs for disk", sec=r"my user|basic information|current user")
-rule("grp-priv", "linux", "Users/Groups", 2, r"uid=\d+\((?!root\))[^)]*\).*groups=.*\b(?:sudo|wheel|adm|shadow|staff|root)\b", "privileged group membership", "sudo with found creds; adm = read logs; shadow = read hashes", sec=r"my user|basic information|current user")
+rule("grp-priv", "linux", "Users/Groups", 2, r"uid=\d+\((?!root\))[^)]{0,64}\)\s+gid=\d+\([^)]{0,64}\)\s+groups=\S{0,2048}?\b(?:sudo|wheel|adm|shadow|staff|root)\b", "privileged group membership", "sudo with found creds; adm = read logs; shadow = read hashes", sec=r"my user|basic information|current user")
 rule("docker-sock", "linux", "Containers/Cloud", 2, r"(?i)docker\.sock", "docker socket", "writable/group-accessible? -> docker -H unix:///var/run/docker.sock run -v /:/mnt ...")
 rule("priv-container", "linux", "Containers/Cloud", 3, r"(?i)CapEff:\s*0000003fffffffff|CapEff:\s*000001ffffffffff|privileged\s*(?:container)?\s*[:=]?\s*(?:true|yes)", "privileged container", "mount host disk / cgroup release_agent escape")
 rule("container", "linux", "Containers/Cloud", 1, r"(?i)(?:you are|this is|inside)\s+(?:a\s+)?(?:docker|container|lxc|kubernetes)|/\.dockerenv", "container context", "escape vs. host privesc - decide which you need")
@@ -283,7 +288,7 @@ SEC_WIN = mk_cat_table([
 # model
 # ----------------------------------------------------------------------------
 class Line:
-    __slots__ = ("no", "raw", "clean", "color_sev", "sev", "cat", "hl", "has_ansi", "notes", "tags", "header", "sec", "rule_id")
+    __slots__ = ("no", "raw", "clean", "color_sev", "sev", "cat", "hl", "has_ansi", "notes", "tags", "header", "sec", "rule_id", "hit_at")
 class Section:
     def __init__(self, sid, title, chapter, kind="check"):
         self.id, self.title, self.chapter, self.kind = sid, title, chapter, kind
@@ -366,7 +371,7 @@ def parse(text, mode):
     have_headers = any(HDR_RE.match(p[1]) for p in parsed)
     for i, (raw, clean, csev, hl, has) in enumerate(parsed):
         L = Line(); L.no = i + 1; L.raw = raw; L.clean = clean; L.hl = hl; L.has_ansi = has
-        L.notes = []; L.tags = []; L.header = False; L.cat = None; L.rule_id = None
+        L.notes = []; L.tags = []; L.header = False; L.cat = None; L.rule_id = None; L.hit_at = None
         hm = HDR_RE.match(clean); cm = CHAP_RE.match(clean)
         nxt = parsed[i + 1][1] if i + 1 < n else ""
         if hm:
@@ -426,13 +431,44 @@ def parse(text, mode):
             if top >= 1:
                 tr = best[1]; L.cat = tr["cat"] if isinstance(tr, dict) else tr[4]
                 L.rule_id = tr["id"] if isinstance(tr, dict) else tr[0]
+                if isinstance(tr, dict):
+                    hm = tr["rx"].search(mt)
+                    if hm: L.hit_at = hm.start()
         elif L.color_sev >= 2:
             # severity here rests on linPEAS's own colour call alone — no rule in this tool corroborates it.
             # flag that explicitly instead of taking the colour at face value.
             L.tags.append("color-only"); L.rule_id = "color-only"
             L.notes.append(("linPEAS coloured this %s; no rule here backs that up" % SEV_NAME[L.color_sev],
                              "colour isn't always right — read the line yourself before trusting it", ""))
+    if mode == "linux": correlate_cron_writable(m)
     return m
+
+_LS_OTHER_WRITABLE = re.compile(r"^\s*-[r-][w-][xsS-][r-][w-][xsS-][r-]w[xtT-]\S*\s+\d+\s+\S+\s+\S+\s.*?(/\S+)\s*$")
+_CRON_CMD_PATHS = re.compile(r"(?<![\w.])(/[\w./+@-]+)")
+
+
+def correlate_cron_writable(m):
+    """Join two facts linPEAS prints far apart: a cron line running /some/script (cron section)
+    and an `ls -l` of that script showing it world-writable (any section). Each alone is a
+    lead; together they're a root code-execution primitive, so the cron line goes to CRIT."""
+    writable = set()
+    for L in m.lines:
+        if L.header:
+            continue
+        hm = _LS_OTHER_WRITABLE.match(L.clean[:MAX_MATCH_LEN])
+        if hm:
+            writable.add(hm.group(1))
+    if not writable:
+        return
+    for L in m.lines:
+        if L.header or L.rule_id not in ("cron-line", "cron-userdir"):
+            continue
+        hits = [p for p in _CRON_CMD_PATHS.findall(L.clean[:MAX_MATCH_LEN]) if p in writable]
+        if hits:
+            L.sev = 3; L.rule_id = "cron-writable-script"; L.cat = "Cron/Tasks"; L.tags.append("cron-writable-script")
+            L.notes.insert(0, ("scheduled job runs %s, which another line shows is world-writable" % hits[0],
+                               "append a payload to %s and wait for the schedule (confirm the user with pspy)" % hits[0], "18.2"))
+
 
 def special_linux(L):
     """SUID/SGID + sudo -l line parsing. returns [(sev, (id, why, hint, ref, cat))]"""
@@ -730,6 +766,30 @@ def auto_quickwin_sections(m):
     hit = {combo_of(L.cat, m.mode) for L in m.lines if not L.header and L.sev == 3}
     return [n for n in combo_order(m.mode) if n in hit]
 
+def clip_text(L, text, width=None):
+    """Cap a row at `width` chars without hiding the part that made it a finding. The cut used
+    to always keep the head, so evidence at the end of a long line (sudo Defaults
+    "...use_pty, env_keep+=LD_PRELOAD") was replaced by "[-a for full text]". Keep a window
+    around the rule match, or linPEAS's own highlight, when that sits past the cut."""
+    width = width or TABLE_TEXT_W
+    if len(text) <= width:
+        return text
+    focus = None
+    lead = len(L.clean) - len(L.clean.lstrip())  # `text` is L.clean.strip()
+    if L.hit_at is not None:
+        focus = L.hit_at - lead
+    elif L.hl:
+        for frag in L.hl:
+            pos = text.find(frag) if frag else -1
+            if pos >= 0:
+                focus = pos
+                break
+    if focus is None or focus < width - 20:
+        return text[:width] + "…[-a for full text]"
+    start = max(0, min(focus - 20, len(text) - width))
+    return "…" + text[start:start + width] + ("…[-a for full text]" if start + width < len(text) else "")
+
+
 def render_section(m, name, level, detail, color, sink):
     """One section (combo) as a real table: LINE | SEV | TEXT. Without `detail` (no -v): just
     the matching rows at `level`'s threshold, nothing else. With `detail` (-v/-vv/-vvv): adds
@@ -757,7 +817,7 @@ def render_section(m, name, level, detail, color, sink):
         for L in sec_lines:
             if L.no not in show_no: continue
             text = L.clean.strip()
-            if len(text) > TABLE_TEXT_W: text = text[:TABLE_TEXT_W] + "…[-a for full text]"
+            text = clip_text(L, text)
             if L.no in matched_no:
                 sevcell = col({3: "crit", 2: "high", 1: "med", 0: "info"}[L.sev], SEV_NAME[L.sev])
             else:

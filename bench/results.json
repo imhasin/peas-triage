@@ -71,36 +71,31 @@
     ]
   },
   "peas-triage --quick-wins": {
-    "lines_seeded": 110,
+    "lines_seeded": 120,
     "lines_clean_control": 46,
-    "vectors_surfaced": 9,
+    "vectors_surfaced": 12,
     "of": 15,
     "missed": [
-      "V02",
-      "V05",
       "V06",
-      "V08",
       "V12",
       "V14"
     ]
   },
   "peas-triage --quick-wins -v": {
-    "lines_seeded": 608,
+    "lines_seeded": 633,
     "lines_clean_control": 315,
-    "vectors_surfaced": 13,
+    "vectors_surfaced": 14,
     "of": 15,
     "missed": [
-      "V02",
       "V12"
     ]
   },
   "peas-triage -s all -l 2 (CRIT+HIGH)": {
-    "lines_seeded": 392,
+    "lines_seeded": 401,
     "lines_clean_control": 296,
-    "vectors_surfaced": 13,
+    "vectors_surfaced": 14,
     "of": 15,
     "missed": [
-      "V02",
       "V12"
     ]
   }
