@@ -283,7 +283,7 @@ SEC_WIN = mk_cat_table([
 # model
 # ----------------------------------------------------------------------------
 class Line:
-    __slots__ = ("no", "raw", "clean", "color_sev", "sev", "cat", "hl", "has_ansi", "notes", "tags", "header", "sec")
+    __slots__ = ("no", "raw", "clean", "color_sev", "sev", "cat", "hl", "has_ansi", "notes", "tags", "header", "sec", "rule_id")
 class Section:
     def __init__(self, sid, title, chapter, kind="check"):
         self.id, self.title, self.chapter, self.kind = sid, title, chapter, kind
@@ -366,7 +366,7 @@ def parse(text, mode):
     have_headers = any(HDR_RE.match(p[1]) for p in parsed)
     for i, (raw, clean, csev, hl, has) in enumerate(parsed):
         L = Line(); L.no = i + 1; L.raw = raw; L.clean = clean; L.hl = hl; L.has_ansi = has
-        L.notes = []; L.tags = []; L.header = False; L.cat = None
+        L.notes = []; L.tags = []; L.header = False; L.cat = None; L.rule_id = None
         hm = HDR_RE.match(clean); cm = CHAP_RE.match(clean)
         nxt = parsed[i + 1][1] if i + 1 < n else ""
         if hm:
@@ -425,10 +425,11 @@ def parse(text, mode):
             L.sev = max(L.sev, top)
             if top >= 1:
                 tr = best[1]; L.cat = tr["cat"] if isinstance(tr, dict) else tr[4]
+                L.rule_id = tr["id"] if isinstance(tr, dict) else tr[0]
         elif L.color_sev >= 2:
             # severity here rests on linPEAS's own colour call alone — no rule in this tool corroborates it.
             # flag that explicitly instead of taking the colour at face value.
-            L.tags.append("color-only")
+            L.tags.append("color-only"); L.rule_id = "color-only"
             L.notes.append(("linPEAS coloured this %s; no rule here backs that up" % SEV_NAME[L.color_sev],
                              "colour isn't always right — read the line yourself before trusting it", ""))
     return m
@@ -787,10 +788,157 @@ def toc(m, color, sink):
         first = s.header.no if s.header else (s.lines[0].no if s.lines else 0)
         sink("  L%-6d %s %-14s %4d lines  %s" % (first, col(k, "[%s]" % SEV_NAME[mx].ljust(4)), s.cat[:14], len(ls), s.title))
 
+# ----------------------------------------------------------------------------
+# shared finding schema (imhasin tool suite) - used by --format json/--json,
+# --format markdown/--report, and --out-dir's findings.json / report.md.
+# ----------------------------------------------------------------------------
+SCHEMA_VERSION = "1.0"
+TOOL_NAME = "peas-triage"
+SEV_SCHEMA_NAME = {3: "critical", 2: "high", 1: "medium", 0: "info"}   # this engine never emits "low"
+# bounded + anchored: no nested quantifiers, so this can't ReDoS even on an attacker-controlled
+# header; only the first 200 KiB is searched (a hostname line is always near the top of a capture).
+HOSTNAME_RE = re.compile(r"(?im)^[ \t]{0,20}(?:system[ \t]+hostname|hostname|computername)[ \t]{0,10}[:=][ \t]{0,10}(\S{1,253})")
+HOSTNAME_SCAN_MAX = 200_000
+
+def schema_tool_version():
+    """tool_version for the shared schema: installed package version via importlib.metadata,
+    falling back to '0.0.0+unknown' per the shared-schema spec. Independent of the __version__
+    used for the human-readable banner/standalone scripts above."""
+    try:
+        from importlib.metadata import version as _v
+        return _v("peas-triage")
+    except Exception:
+        return "0.0.0+unknown"
+
+def detect_hostname(text):
+    """Best-effort hostname line near the top of a linPEAS/winPEAS capture (e.g. 'Hostname: foo',
+    'System hostname: foo', 'COMPUTERNAME=foo'). ANSI colour codes are stripped first (linPEAS
+    colours this label), restoring bare-ESC-stripped '[1;37m' sequences the same way parse() does.
+    None if nothing matches."""
+    t = ANSI_ANY.sub("", restore_esc(text[:HOSTNAME_SCAN_MAX]))
+    m = HOSTNAME_RE.search(t)
+    if not m: return None
+    h = m.group(1).strip().strip(",.;:\"'")
+    return h or None
+
+def resolve_target(file_arg, text):
+    """target for the shared schema: a parsed hostname if the header has one, else the input
+    file path, else 'stdin'."""
+    host = detect_hostname(text)
+    if host: return host
+    return "stdin" if file_arg == "-" else file_arg
+
+def now_iso():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def slugify(s):
+    s = re.sub(r"[^A-Za-z0-9]+", "-", (s or "").strip()).strip("-").lower()
+    return s or "finding"
+
+def finding_type_of(L):
+    """Slug for the shared schema's finding_type: the rule id that set this line's severity
+    (already kebab-case, e.g. 'sudo-nopasswd', 'suid-gtfo', 'cron-wild') when one fired, else a
+    slug of the privesc category it landed in (e.g. 'credentials', 'writable-perms')."""
+    return L.rule_id or slugify(L.cat)
+
+def md_fence(text):
+    """Markdown code-fence long enough that no backtick run already in `text` can look like a
+    closing fence. A single regex pass (no 'grow fence, rescan' loop) so a hostile line made
+    almost entirely of backticks can't turn this into O(n*k) work."""
+    runs = re.findall(r"`+", text)
+    longest = max((len(r) for r in runs), default=0)
+    return "`" * max(3, longest + 1)
+
+def line_to_finding(L, target, now):
+    """One Line -> one shared-schema finding dict."""
+    finding = {
+        "target": target,
+        "finding_type": finding_type_of(L),
+        "severity": SEV_SCHEMA_NAME[L.sev],
+        "evidence": {"line": L.clean.strip(), "line_no": L.no},
+        "timestamp": now,
+        "metadata": {"line_no": L.no, "section": L.sec.title, "category": L.cat},
+    }
+    if L.notes:
+        why, hint, ref = L.notes[0]
+        if why: finding["description"] = why
+        if hint: finding["recommendation"] = hint
+    return finding
+
+def build_schema_doc(mode, target, lines, now=None):
+    """-> the shared schema document (dict), ready for json.dumps. `lines` is the ordered list
+    of (non-header) Line objects to report as findings."""
+    now = now or now_iso()
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "tool": TOOL_NAME,
+        "tool_version": schema_tool_version(),
+        "target": target,
+        "generated_at": now,
+        "findings": [line_to_finding(L, target, now) for L in lines],
+    }
+
+def findings_for_view(m, o, level):
+    """Lines that would be visible in the equivalent text view for the current CLI options
+    (level, -s/--quick-wins, --cat/--section/--grep) - what --format json/markdown and --json/
+    --report report, in original line-number order."""
+    r = render(m, o, level, False, lambda s: None)
+    printed = r["printed"]
+    return [L for L in m.lines if not L.header and L.no in printed]
+
+def findings_all(m):
+    """Every content line, unfiltered - what --out-dir's findings.json/report.md report,
+    matching the comprehensive level1-4.txt dump already written there."""
+    return [L for L in m.lines if not L.header]
+
+def render_markdown(mode, target, lines, now, sink):
+    """Markdown findings report (SysReptor/Obsidian-friendly): one heading per finding, grouped
+    by privesc category then severity (highest first). Reuses the tool's own why/try annotation
+    as the recommendation field where present."""
+    sink("# peas-triage findings report")
+    sink("")
+    sink("- **Tool:** %s %s" % (TOOL_NAME, schema_tool_version()))
+    sink("- **Mode:** %s" % mode)
+    sink("- **Target:** `%s`" % target)
+    sink("- **Generated:** %s" % now)
+    sink("- **Findings:** %d" % len(lines))
+    sink("")
+    if not lines:
+        sink("_No findings at the current view/filters - widen with `-v`/`-vv`/`-a` or drop filters._")
+        return
+    cat_order = CAT_ORDER_WIN if mode == "windows" else CAT_ORDER
+    groups = collections.OrderedDict()
+    for L in lines:
+        groups.setdefault(L.cat, []).append(L)
+    for cat in sorted(groups, key=lambda c: (cat_order.index(c) if c in cat_order else 99, c)):
+        sink("## %s" % cat)
+        sink("")
+        for L in sorted(groups[cat], key=lambda L: (-L.sev, L.no)):
+            evidence = L.clean.strip(); fence = md_fence(evidence)
+            sink("### L%d — %s (%s)" % (L.no, finding_type_of(L), SEV_SCHEMA_NAME[L.sev].upper()))
+            sink("")
+            sink("- **Severity:** %s" % SEV_SCHEMA_NAME[L.sev])
+            sink("- **Target:** `%s`" % target)
+            sink("- **Section:** %s" % L.sec.title)
+            sink("- **Evidence:**")
+            sink("")
+            sink(fence); sink(evidence); sink(fence)
+            sink("")
+            if L.notes:
+                why, hint, ref = L.notes[0]
+                if why: sink("- **Description:** %s" % why)
+                if hint: sink("- **Recommendation:** %s" % hint)
+            sink("")
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog=os.path.basename(sys.argv[0]) or "peas_triage", formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="Triage a saved linPEAS/winPEAS log: group by privesc category, rank by severity, annotate.",
+        description="Triage a saved linPEAS/winPEAS log: group by privesc category, rank by severity, annotate.\n"
+                    "100% PASSIVE/OFFLINE: this tool only reads an already-saved linPEAS/winPEAS text capture\n"
+                    "(or stdin) - it never touches the target itself, opens a connection, or re-runs linPEAS/\n"
+                    "winPEAS. Any noise/footprint on the target happened when linPEAS/winPEAS itself ran there;\n"
+                    "this is just a reader over what they already captured.",
         epilog="""SECTIONS: the log is grouped into ~8 attack-path combos (sudo/SUID/caps together, creds
 together, ...) - see --list-sections for the numbered list, per mode.
   no -s given    compact OVERVIEW table, one row per section - always this compact, -v is a no-op here.
@@ -819,7 +967,9 @@ examples
   peas_triage.py lin.txt --toc                 # table of contents: every section + max severity
   peas_triage.py lin.txt -a --view section     # legacy: everything, original order
   peas_triage.py lin.txt --grep 'mysql|backup' # legacy: search whole log (implies -a)
-  peas_triage.py lin.txt --out-dir out/        # level1-4 + section view + findings.json
+  peas_triage.py lin.txt --out-dir out/        # level1-4 + section view + findings.json + report.md
+  peas_triage.py lin.txt --json                # shared cross-tool finding schema (same as --format json)
+  peas_triage.py lin.txt --report              # Markdown findings report (SysReptor/Obsidian-ready)
 """)
     ap.add_argument("file", nargs="?", help="saved linpeas/winpeas output ('-' = stdin); .json = peas2json output")
     ap.add_argument("-m", "--mode", choices=["auto", "linux", "windows"], default="auto",
@@ -853,12 +1003,18 @@ examples
     ap.add_argument("--list-categories", action="store_true",
                      help="list the finer per-category names used by the legacy --cat filter, then exit")
     ap.add_argument("--dump-hidden", metavar="FILE", help="write every line hidden by this view (with original line numbers)")
-    ap.add_argument("--out-dir", metavar="DIR", help="write level1..4.txt, full_by_section.txt, findings.json")
-    ap.add_argument("--format", choices=["text", "json"], default="text",
-                     help="output format: text (default) or json (every line with its section, severity and a 'shown' flag)")
+    ap.add_argument("--out-dir", metavar="DIR", help="write level1..4.txt, full_by_section.txt, findings.json, report.md")
+    ap.add_argument("--format", choices=["text", "json", "markdown"], default="text",
+                     help="output format: text (default); json (shared cross-tool finding schema - "
+                          "schema_version/tool/tool_version/target/generated_at/findings[]); markdown "
+                          "(same findings as a SysReptor/Obsidian-ready report, one heading per finding)")
+    ap.add_argument("--json", action="store_true", help="shorthand for --format json")
+    ap.add_argument("--report", action="store_true", help="shorthand for --format markdown (SysReptor/Obsidian-ready findings report)")
     ap.add_argument("--encoding", help="force input encoding (e.g. cp437, utf-16)")
     ap.add_argument("--selftest", action="store_true", help="run the built-in self-test and exit")
     o = ap.parse_args(argv)
+    if o.json: o.format = "json"
+    if o.report: o.format = "markdown"
     if o.selftest: return selftest()
     if o.list_categories: print("\n".join(CAT_ORDER)); return 0
     if o.list_sections:
@@ -876,6 +1032,7 @@ examples
         except ValueError: src = "text"
     else: src = "raw text/ANSI"
     mode = o.mode if o.mode != "auto" else detect_mode(text)
+    target = resolve_target(o.file, text)
     m = parse(restore_esc(text), mode); total = len(m.lines)
     ok, msg = verify_integrity(m, total)
     if not ok:
@@ -884,12 +1041,18 @@ examples
     if o.toc:
         sink("TOC - every section in the log (%d lines, mode=%s). [sev] = highest severity inside" % (total, mode)); toc(m, color, sink)
         print("\n".join(out)); return 0
-    if o.format == "json":
-        r = render(m, o, level, False, lambda s: None)
-        print(json.dumps(dict(mode=mode, total_lines=total, level=level, integrity=msg, lines=[
-            dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, chapter=L.sec.chapter, text=L.clean,
-                 tags=L.tags, notes=[dict(why=w, hint=h, ref=f) for w, h, f in L.notes], shown=L.no in r["printed"], header=L.header)
-            for L in m.lines]), indent=1, ensure_ascii=False)); return 0
+    if o.format in ("json", "markdown"):
+        # shared cross-tool finding schema: findings = whatever this exact set of CLI options
+        # (level/-s/--quick-wins/--cat/--section/--grep) would show in the text view, so
+        # --format json|markdown always matches the equivalent text run line-for-line.
+        found_lines = findings_for_view(m, o, level)
+        now = now_iso()
+        if o.format == "json":
+            print(json.dumps(build_schema_doc(mode, target, found_lines, now), indent=1, ensure_ascii=False))
+        else:
+            buf = []; render_markdown(mode, target, found_lines, now, buf.append)
+            print("\n".join(buf))
+        return 0
     legacy_full = filtered or o.all      # --cat/--section/--grep or -a: old raw/full dump, unchanged below.
                                           # -l/-v alone just set the threshold used by whichever view runs.
     sections_selected = None
@@ -979,11 +1142,14 @@ examples
             with open_private(os.path.join(o.out_dir, "level%d.txt" % lv)) as f: f.write("\n".join(buf) + "\n")
         o2 = Opts(); o2.__dict__.update(o.__dict__); o2.view = "section"; buf = []; render(m, o2, 4, False, buf.append)
         with open_private(os.path.join(o.out_dir, "full_by_section.txt")) as f: f.write("\n".join(buf) + "\n")
-        rr = render(m, o, 4, False, lambda s: None)
+        # out-dir is the comprehensive/offline bundle (mirrors level1-4.txt): findings.json/report.md
+        # here cover every content line, not just what the current -l/-s/filters would show.
+        now = now_iso(); all_lines = findings_all(m)
         with open_private(os.path.join(o.out_dir, "findings.json")) as f:
-            json.dump([dict(no=L.no, sev=SEV_NAME[L.sev], category=L.cat, section=L.sec.title, text=L.clean, tags=L.tags) for L in m.lines],
-                      f, indent=1, ensure_ascii=False)
-        print("wrote level1-4.txt, full_by_section.txt, findings.json to %s" % o.out_dir, file=sys.stderr)
+            json.dump(build_schema_doc(mode, target, all_lines, now), f, indent=1, ensure_ascii=False)
+        with open_private(os.path.join(o.out_dir, "report.md")) as f:
+            buf = []; render_markdown(mode, target, all_lines, now, buf.append); f.write("\n".join(buf) + "\n")
+        print("wrote level1-4.txt, full_by_section.txt, findings.json, report.md to %s" % o.out_dir, file=sys.stderr)
     return 0
 
 def selftest():

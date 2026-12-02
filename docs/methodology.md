@@ -66,8 +66,9 @@ peas-triage lin.txt --grep 'tomcat|jenkins|\.kdbx'
 ## 6. Record
 
 ```bash
-peas-triage lin.txt --out-dir triage/     # level1-4 + findings.json for the notes/report
-peas-triage lin.txt --format json > findings.json
+peas-triage lin.txt --out-dir triage/     # level1-4 + findings.json + report.md for the notes/report
+peas-triage lin.txt --quick-wins --json > findings.json     # shared cross-tool finding schema
+peas-triage lin.txt --quick-wins --report > report.md       # SysReptor/Obsidian-ready Markdown
 ```
 
 ## Which flag, when
@@ -80,7 +81,7 @@ peas-triage lin.txt --format json > findings.json
 | Worried the overview skipped something | `--toc` |
 | Hunting one string anywhere in the log | `--grep REGEX` |
 | Need every line, verbatim | `-a` |
-| Keep a copy for the report | `--out-dir` / `--format json` |
+| Keep a copy for the report | `--out-dir` / `--json` / `--report` |
 | Colour got stripped by a redirect/pipe | `--color always` |
 | Auto-detect guessed the wrong OS | `-m linux` / `-m windows` |
 

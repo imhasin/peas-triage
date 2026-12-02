@@ -79,6 +79,52 @@ def test_large_input_completes():
     assert time.time() - t < 60
 
 
+def test_binary_garbage_json_format_does_not_crash():
+    out, code = run_file(os.urandom(50000), "--json")
+    assert code in (0, None)
+    import json
+    doc = json.loads(out)
+    assert doc["schema_version"] == "1.0"
+
+
+def test_binary_garbage_report_format_does_not_crash():
+    out, code = run_file(os.urandom(50000), "--report")
+    assert code in (0, None)
+    assert out.startswith("# peas-triage findings report")
+
+
+def test_backtick_heavy_line_does_not_blow_up_report_fencing():
+    # a hostile linpeas.txt line made almost entirely of backticks must not make the markdown
+    # fence-growing logic do quadratic work, and must still produce a safely-fenced report.
+    payload = ("NOPASSWD: " + "`" * 20000 + "\n").encode()
+    t0 = __import__("time").time()
+    out, code = run_file(payload, "--report", "-a")
+    assert code in (0, None)
+    assert __import__("time").time() - t0 < 10
+    assert "# peas-triage findings report" in out
+
+
+def test_findings_json_file_permissions_are_0600():
+    import json
+    data = FIX.read_bytes()[:40000]
+    with tempfile.NamedTemporaryFile("wb", delete=False) as f:
+        f.write(data)
+        path = f.name
+    outdir = tempfile.mkdtemp()
+    try:
+        eng.main([path, "--out-dir", outdir])
+    except SystemExit:
+        pass
+    fj = os.path.join(outdir, "findings.json")
+    rm = os.path.join(outdir, "report.md")
+    assert os.path.exists(fj) and os.path.exists(rm)
+    assert oct(os.stat(fj).st_mode & 0o777) == "0o600"
+    assert oct(os.stat(rm).st_mode & 0o777) == "0o600"
+    doc = json.loads(open(fj, encoding="utf-8").read())
+    assert doc["schema_version"] == "1.0"
+    os.unlink(path)
+
+
 def test_stdin_dash(monkeypatch):
     data = FIX.read_bytes()[:40000]
     monkeypatch.setattr("sys.stdin", type("S", (), {"buffer": io.BytesIO(data)})())

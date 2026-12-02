@@ -10,6 +10,10 @@ top of linPEAS's colour, and **never dropping a line**.
 - **Nothing dropped.** Every input line lands in exactly one section; the footer reports what's hidden; integrity is re-checked on every run; mismatch → hard abort, never a partial view.
 - **Its own severity.** Command-line creds, private keys, cloud keys, `no_root_squash`, unquoted service paths, token privileges and `AlwaysInstallElevated` fire on the *text*, so a colour-stripped log still gets them. Stock SUID/caps noise and repeated listings are demoted.
 - **Robust & offline.** Python 3.6+, stdlib only, zero network. Survives a truncated / half-ANSI / empty / 30k-line capture.
+- **100% passive against the target.** peas-triage only reads an already-saved linPEAS/winPEAS
+  text capture (or stdin) — it never connects to the target or re-runs linPEAS/winPEAS itself.
+  Whatever noise the engagement made happened when linPEAS/winPEAS ran there; there's nothing
+  here to throttle.
 
 ## Install
 
