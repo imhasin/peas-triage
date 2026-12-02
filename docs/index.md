@@ -5,7 +5,7 @@ A reading layer over a saved **linPEAS / winPEAS** log. linPEAS dumps 1,500+ lin
 you drill into just the sections that have a quick win — re-ranking lines with its own rules on
 top of linPEAS's colour, and **never dropping a line**.
 
-- **Overview-first.** One compact row per attack-path section, with CRIT/lead counts. A map, not a dump.
+- **Overview-first.** One compact row per attack-path section, with CRIT/lead counts, shown on top of the full-depth view (`--overview` for the map alone). A map, not a dump.
 - **Quick-wins.** `--quick-wins` auto-picks the sections with a CRIT-tier hit.
 - **Nothing dropped.** Every input line lands in exactly one section; the footer reports what's hidden; integrity is re-checked on every run; mismatch → hard abort, never a partial view.
 - **Its own severity.** Command-line creds, private keys, cloud keys, `no_root_squash`, unquoted service paths, token privileges and `AlwaysInstallElevated` fire on the *text*, so a colour-stripped log still gets them. Stock SUID/caps noise and repeated listings are demoted.
@@ -56,10 +56,16 @@ says it's doing that.
 ## Quick start
 
 ```bash
-peas-triage lin.txt                 # compact overview: one row per section
-peas-triage lin.txt --quick-wins    # drill into whichever sections have a CRIT hit
+peas-triage lin.txt                 # full depth: overview map + every section with a CRIT/HIGH/MED hit, with context + why/try notes
+peas-triage lin.txt --overview      # narrow: just the compact map, one row per section
+peas-triage lin.txt --quick-wins    # narrow: only sections with a CRIT-tier hit
 peas-triage lin.txt --quick-wins -v # same, with context + why/try notes
 ```
+
+With no flags you get the deepest useful view. A log with no CRIT line still shows its HIGH/MED
+leads. Flags only narrow it: `--overview` for the short map, `--quick-wins` for CRIT-only
+sections, `-l 1|2` for a higher threshold, `-s` for specific sections, `-a` to widen to every
+line. The map looks like this:
 
 ```text
   # | SECTION                                               | CRIT | HIGH/MED | STATUS
@@ -76,3 +82,5 @@ Then:
 - **[Recipes](recipes.md)** — a flat copy-paste cheat-sheet grouped by task.
 - **[Methodology](methodology.md)** — the capture → triage flow and which flag when.
 - **[Benchmark](benchmark.md)** — reading burden vs recall against the raw log and grep workflows.
+- **[Development](development.md)** — the single-source engine, regenerating the standalone scripts, and the self-test.
+- **[Changelog](https://github.com/imhasin/peas-triage/blob/main/CHANGELOG.md)** — what changed, grouped by theme.

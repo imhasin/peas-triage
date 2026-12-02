@@ -31,7 +31,7 @@ how much each workflow puts up on a boring box too.
 | `grep` linPEAS's 95% red/yellow marker | 24 | 8 / 15 |
 | `grep` red + red/yellow | 257 | 14 / 15 |
 | `grep` a keyword list (`pass\|key\|sudo\|…`) | 306 | 8 / 15 |
-| **peas-triage overview** (section map) | **37** | 0 / 15 — *by design, it's the index* |
+| **peas-triage `--overview`** (section map) | **37** | 0 / 15 — *by design, it's the index* |
 | **peas-triage `--quick-wins`** | **120** | 12 / 15 |
 | **peas-triage `--quick-wins -v`** | **633** | **14 / 15** |
 | **peas-triage `-s <all> -l 2`** (CRIT+HIGH) | **401** | **14 / 15** |
