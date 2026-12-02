@@ -7,6 +7,9 @@ rather than by a hand-maintained version number.
 
 ## [Unreleased]
 
+### Changed (full depth by default)
+- With no flags the tool now shows the overview map plus every section with a CRIT/HIGH/MED hit, with context and why/try notes (level 3, detail on). Flags only narrow or widen it: `--overview` restores the old compact map, `--quick-wins` keeps CRIT-only sections, `-l`/`-v`/`-a` set the threshold, `-s` picks sections. `--json`/`--report` follow the same default view.
+
 ### Fixed (views on a log with no CRIT line)
 - On a real winPEAS run with hundreds of HIGH leads and no CRIT line, `--quick-wins` picked 0
   sections, `-s` showed "nothing at this tier" and `-l`/`-v` without `-s` did nothing. With no

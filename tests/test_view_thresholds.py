@@ -88,7 +88,7 @@ def test_fixture_has_high_but_no_crit():
     (["--quick-wins"], "HIGH+ (auto, level 2/4)", True, True),
     (["--quick-wins", "-v"], "HIGH+ (-v, level 2/4)", True, False),
     (["--quick-wins", "-vv"], "MED+ (-vv, level 3/4)", True, False),
-    (["-s", "3"], "HIGH+ (auto, level 2/4)", True, True),
+    (["-s", "3"], "MED+ (default full depth, level 3/4)", True, False),
     (["-s", "cred", "-v"], "HIGH+ (-v, level 2/4)", True, False),
     (["-l", "2"], "HIGH+ (-l 2, level 2/4)", True, False),
     (["-v"], "HIGH+ (-v, level 2/4)", True, False),
@@ -111,7 +111,7 @@ def test_coverage_counts_only_rows_actually_printed(argv):
 
 
 def test_default_overview_points_at_the_leads():
-    out = run(NO_CRIT)
+    out = run(NO_CRIT, "--overview")
     assert "no CRIT-tier hit in this log" in out
 
 
@@ -144,3 +144,17 @@ def _sev_of(out, needle):
 ])
 def test_winpeas_line_ratings(needle, sev):
     assert _sev_of(run(NO_CRIT, "-a"), needle) == sev
+
+
+def test_no_flags_is_full_depth_not_empty_or_crit_only():
+    out = run(NO_CRIT)
+    assert "threshold MED+ (default full depth, level 3/4)" in out
+    assert "== OVERVIEW" in out and rows(out)           # map plus drilled rows (HIGH/MED), with no CRIT in the log
+    assert "matched rows + context + notes" in out
+    assert len(out) > len(run(NO_CRIT, "--overview"))
+
+
+def test_flags_only_narrow_the_default():
+    full = len(rows(run(NO_CRIT)))
+    assert len(rows(run(NO_CRIT, "-l", "2"))) <= full
+    assert "== OVERVIEW" not in run(NO_CRIT, "--quick-wins")

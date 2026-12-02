@@ -60,17 +60,19 @@ No colours (a stripped log)? The built-in rules still flag the big stuff and the
 ## Quick start
 
 ```bash
-peas-triage lin.txt                 # compact OVERVIEW: one row per section, CRIT/lead counts
-peas-triage lin.txt --quick-wins    # drill into whichever sections have a CRIT-tier hit
+peas-triage lin.txt                 # full depth: overview map + every section with a CRIT/HIGH/MED hit, context + why/try notes
+peas-triage lin.txt --overview      # narrow: just the compact map, one row per section
+peas-triage lin.txt --quick-wins    # narrow: only sections with a CRIT-tier hit
 peas-triage lin.txt --quick-wins -v # same, with context + why/try notes
 peas-triage lin.txt --list-sections # numbered sections, for -s
 peas-triage lin.txt -s cred -v      # drill into one section by name (or index)
 peas-triage lin.txt --toc           # every section + max severity — nothing hides by accident
 ```
 
-Run with no flags first: the overview is a map, not a dump, so it's always short. Then
-`--quick-wins` to act, `-s <section>` for a specific area, `--toc` if you suspect the overview
-skipped something.
+No flags = the deepest useful view (CRIT+HIGH+MED rows, context, notes, overview map on top;
+a log with no CRIT line still shows its HIGH/MED leads). Flags only narrow it: `--overview` for
+the short map, `--quick-wins` for CRIT-only sections, `-l 1|2` for a higher threshold, `-s` for
+specific sections, `-a` to widen to every line.
 
 ## Reading the output
 
@@ -104,7 +106,8 @@ Quick flag summary:
 
 | flag | effect |
 |---|---|
-| *(no `-s`)* | compact overview, every section, one row each |
+| *(no flags)* | full depth: overview map + every section with a CRIT/HIGH/MED hit, with context + notes |
+| `--overview` | narrow to the compact one-row-per-section map |
 | `-s SEC` | drill into section(s): 1-based index or name substring (comma list / repeatable) |
 | `--quick-wins` | like `-s`, but auto-picks sections with a CRIT-tier hit |
 | `-v` / `-vv` / `-vvv` | with `-s`/`--quick-wins`: add context + notes; alone: raise the level threshold |
