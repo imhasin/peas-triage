@@ -7,6 +7,17 @@ rather than by a hand-maintained version number.
 
 ## [Unreleased]
 
+### Fixed (views on a log with no CRIT line)
+- On a real winPEAS run with hundreds of HIGH leads and no CRIT line, `--quick-wins` picked 0
+  sections, `-s` showed "nothing at this tier" and `-l`/`-v` without `-s` did nothing. With no
+  `-l`/`-v`/`-a`, the views now drop to HIGH when there is no CRIT line and say so; `-l`/`-v`
+  without `-s` drill into every section with a hit; `-l 1` still forces CRIT only.
+- The VIEW header said "detail (-v)" for `-vv`; it now names the flag and threshold.
+- COVERAGE "shown here" counted rows from a different view than the one printed.
+- `SeImpersonatePrivilege=not present` was rated CRIT by the potato rule.
+- winPEAS noise demoted: `Folder: None (PATH Injection)`, `DefaultLayouts.xml` regex hits, the
+  PEAS credits box. New HIGH lead: a non-standard `.exe` in a user folder.
+
 ### Fixed
 - **Evidence hidden by truncation.** Long table rows were cut from the left, so evidence at the
   end of a line, such as `env_keep+=LD_PRELOAD` in the sudo Defaults, was hidden. Rows now keep a

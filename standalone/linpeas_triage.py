@@ -231,6 +231,23 @@ rule("tok-backup", "windows", "Token Privileges", 3, r"\b(?:SeBackupPrivilege|Se
      "reg save HKLM\\SAM / SYSTEM -> secretsdump; robocopy /b; diskshadow for ntds.dit on DC", "17.4")
 rule("tok-other", "windows", "Token Privileges", 3, r"\b(?:SeDebugPrivilege|SeTakeOwnershipPrivilege|SeLoadDriverPrivilege|SeTcbPrivilege|SeCreateTokenPrivilege)\b",
      "powerful token privilege", "Debug: dump LSASS / inject SYSTEM proc; TakeOwnership: takeown+icacls; LoadDriver: Capcom.sys / EoPLoadDriver", "17.4")
+# winPEAS noise seen on a real Server 2022 run (ms01): colour-red lines that are not leads.
+# sev 0 = "demote": the line is capped at MED and no other rule on it counts.
+rule("win-fp-pathinj-none", "windows", "Services", 0, r"Folder:\s*None\s*\(PATH Injection\)",
+     "autorun with no folder: nothing to hijack")
+rule("win-fp-defaultlayouts", "windows", "Files", 0, r"(?i)\\Shell\\DefaultLayouts\.xml:",
+     "stock Start-menu layout file matched a token regex")
+rule("win-fp-negated", "windows", "Uncategorized", 0,
+     r"(?i)\bnot present\b|\bat or above Microsoft's fixed\b|\bcondition is not confirmed\b",
+     "winPEAS reports the condition as absent")
+rule("peas-banner", "any", "Uncategorized", 0,
+     r"(?i)hacktricks|SirBroccoli|Respect on HTB|Follow on Twitter|Learn Cloud Hacking|Linux PE & Hardening",
+     "PEAS advert/credits box, not host data")
+rule("win-custom-exe-home", "windows", "Files", 2,
+     r'(?i)"C:\\Users\\[^"\\]+\\(?:[^"\\]+\\){0,8}(?![^"\\]*peas)[^"\\]{1,128}\.exe"',
+     "non-standard executable in a user folder",
+     "custom binary: strings / reverse it for creds or a privileged helper; check if a service/task runs it",
+     sec=r"executable files in non-default folders")
 rule("tok-vol", "windows", "Token Privileges", 2, r"\bSeManageVolumePrivilege\b", "SeManageVolume", "SeManageVolumeExploit -> write under System32")
 rule("grp-win", "windows", "Users/Groups", 1, r"(?i)\b(?:Backup Operators|Server Operators|Account Operators|Print Operators|DnsAdmins|Hyper-V Administrators|Event Log Readers|Group Policy Creator Owners|Domain Admins|Enterprise Admins|Remote Management Users)\b",
      "interesting group name", "Backup Ops->SAM/NTDS; Server/Print Ops->service/driver abuse; DnsAdmins->dll load on DC", "17.4")
@@ -761,10 +778,38 @@ def resolve_sections(tokens, mode):
         if name in chosen and name not in seen: seen.add(name); out.append(name)
     return out
 
-def auto_quickwin_sections(m):
-    """--quick-wins with no explicit -s: auto-pick whichever sections have a CRIT hit."""
-    hit = {combo_of(L.cat, m.mode) for L in m.lines if not L.header and L.sev == 3}
+def auto_quickwin_sections(m, level=1):
+    """--quick-wins with no explicit -s: auto-pick whichever sections have a hit at the view's
+    threshold (CRIT at the default level; HIGH when the log has no CRIT, see auto_level)."""
+    mn = LEVEL_MIN[level]
+    hit = {combo_of(L.cat, m.mode) for L in m.lines if not L.header and L.sev >= mn}
     return [n for n in combo_order(m.mode) if n in hit]
+
+def lines_in_combos(m, names):
+    cats = {c for n, cs in combos_of(m.mode) if n in names for c in cs}
+    return [L for L in m.lines if not L.header and L.cat in cats]
+
+def explicit_level(o):
+    """True when the user picked the threshold (-l/-v/-a) instead of leaving it to the tool."""
+    return bool(o.all or o.level or o.verbose)
+
+def auto_level(level, explicit, scope_lines):
+    """Default views start at CRIT. A log with no CRIT-tier line used to render as empty
+    (winPEAS on a host without a one-shot privesc: hundreds of HIGH leads, zero rows shown).
+    With no -l/-v/-a, drop to HIGH when the scope has no CRIT line, and say so."""
+    if explicit or level != 1:
+        return level, None
+    if any(L.sev == 3 for L in scope_lines):
+        return level, None
+    if any(L.sev >= 2 for L in scope_lines):
+        return 2, "no CRIT-tier hit here, so showing the HIGH-tier leads instead (-l 1 forces CRIT only)"
+    return level, None
+
+def view_label(o, level):
+    if o.all: return "-a"
+    if o.verbose: return "-" + "v" * o.verbose
+    if o.level: return "-l %d" % o.level
+    return "auto"
 
 def clip_text(L, text, width=None):
     """Cap a row at `width` chars without hiding the part that made it a finding. The cut used
@@ -801,6 +846,7 @@ def render_section(m, name, level, detail, color, sink):
     cats = next(cs for n, cs in combos_of(m.mode) if n == name)
     sink(col("cat", "=== %s ===" % name))
     any_row = False
+    all_matched, all_ctx = set(), set()
     for s in m.sections:
         matched = [L for L in s.lines if (not L.header) and L.cat in cats and L.sev >= mn]
         if not matched: continue
@@ -813,6 +859,7 @@ def render_section(m, name, level, detail, color, sink):
                 for j in range(lo, hi + 1):
                     if not sec_lines[j].header: show_no.add(sec_lines[j].no)
         matched_no = {L.no for L in matched}
+        all_matched |= matched_no; all_ctx |= show_no - matched_no
         rows = []
         for L in sec_lines:
             if L.no not in show_no: continue
@@ -836,7 +883,7 @@ def render_section(m, name, level, detail, color, sink):
     if not any_row:
         sink("  nothing at this tier%s" % ("" if level == 4 else " - try -v for more") )
         sink("")
-    return any_row
+    return dict(any_row=any_row, matched=all_matched, context=all_ctx)
 
 def toc(m, color, sink):
     col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
@@ -1035,7 +1082,9 @@ examples
     ap.add_argument("-m", "--mode", choices=["auto", "linux", "windows"], default="auto",
                      help="force the ruleset/section model instead of auto-detecting it from the log")
     ap.add_argument("-l", "--level", type=int, choices=[1, 2, 3, 4],
-                     help="severity threshold for the active view: 1=CRIT (default), 2=+HIGH, 3=+MED, 4=ALL. Nothing above it is deleted")
+                     help="severity threshold for the active view: 1=CRIT, 2=+HIGH, 3=+MED, 4=ALL. Default: CRIT, or HIGH "
+                          "when the log has no CRIT line. Without -s, -l/-v drill into every section with a hit. "
+                          "Nothing above it is deleted")
     ap.add_argument("-v", "--verbose", action="count", default=0, help="stackable: -v=level 2, -vv=3, -vvv=4")
     ap.add_argument("-a", "--all", action="store_true", help="level 4: everything")
     ap.add_argument("--view", choices=["category", "section"], default="category", help="group by privesc category (default) or original section order")
@@ -1051,8 +1100,9 @@ examples
                           "flagged rows. With -v/-vv/-vvv: adds the rest of each hit's block plus why/try notes.")
     ap.add_argument("--list-sections", action="store_true", help="list the numbered sections (attack-path combos) for -s, then exit")
     ap.add_argument("--quick-wins", action="store_true",
-                     help="no -s given: auto-pick whichever sections have a CRIT-tier hit and drill into just "
-                          "those (same table view as -s, with or without -v). With -s given, -s wins.")
+                     help="no -s given: auto-pick whichever sections have a hit at the threshold and drill into "
+                          "just those (same table view as -s). Threshold: CRIT by default, HIGH when the log has "
+                          "no CRIT line, or whatever -l/-v sets. With -s given, -s wins.")
     ap.add_argument("--cat", action="append", help="only categories containing this text (comma list / repeatable)")
     ap.add_argument("--section", help="regex on section title")
     ap.add_argument("--grep", help="regex on line text")
@@ -1105,6 +1155,7 @@ examples
         # shared cross-tool finding schema: findings = whatever this exact set of CLI options
         # (level/-s/--quick-wins/--cat/--section/--grep) would show in the text view, so
         # --format json|markdown always matches the equivalent text run line-for-line.
+        level, _note = auto_level(level, explicit_level(o), [L for L in m.lines if not L.header])
         found_lines = findings_for_view(m, o, level)
         now = now_iso()
         if o.format == "json":
@@ -1123,20 +1174,41 @@ examples
                 print("no section matched %s - choices:" % ",".join(o.sections), file=sys.stderr)
                 for i, name in enumerate(combo_order(mode), 1): print("  %2d. %s" % (i, name), file=sys.stderr)
                 return 2
-        elif o.quick_wins:
-            sections_selected = auto_quickwin_sections(m)
+        elif o.quick_wins or (explicit_level(o) and not o.all):
+            # --quick-wins, or -l/-v given without -s: drill into every section that has a hit at
+            # the chosen threshold (-l/-v alone used to leave the overview unchanged)
+            sections_selected = None
+    auto_note = None
+    if not legacy_full:
+        scope = lines_in_combos(m, sections_selected) if sections_selected else [L for L in m.lines if not L.header]
+        level, auto_note = auto_level(level, explicit_level(o), scope)
+        if sections_selected is None and (o.quick_wins or (explicit_level(o) and not o.all)):
+            sections_selected = auto_quickwin_sections(m, level)
     col = (lambda k, s: C[k] + s + C["reset"]) if color else (lambda k, s: s)
     sink(col("bold", "peas_triage %s | %s | input: %s | %d lines, %d sections | parsed as %s" % (__version__, mode.upper(), o.file, total, len([s for s in m.sections if s.header or s.kind == "chapter"]), src)))
     if not any(L.has_ansi for L in m.lines): sink(col("warn", "NOTE: no colour codes in input -> severity comes from built-in rules only. Re-run PEAS so colours are kept (e.g. ./linpeas.sh | tee out.txt; winPEAS: pipe to file with ANSI, don't strip)."))
     if sections_selected is not None:
         detail = o.verbose > 0
-        sink(col("warn", "VIEW: %d section%s - %s" % (len(sections_selected), "" if len(sections_selected) == 1 else "s",
-                  "detail (-v): matched rows + context + notes" if detail else "matched rows only (add -v for context + notes)")))
+        sink(col("warn", "VIEW: %d section%s - threshold %s (%s, level %d/4) - %s" % (
+                  len(sections_selected), "" if len(sections_selected) == 1 else "s",
+                  SEV_NAME[LEVEL_MIN[level]] + ("+" if level < 4 else ""), view_label(o, level), level,
+                  "matched rows + context + notes" if detail else "matched rows only (add -v for context + notes)")))
+        if auto_note: sink(col("warn", "NOTE: " + auto_note))
         sink("This is a FILTER VIEW. Nothing was deleted: see COVERAGE at the bottom. --list-sections for the full "
              "numbered list, or drop -s/--quick-wins for the compact overview of every section.")
         sink("")
-        for name in sections_selected: render_section(m, name, level, detail, color, sink)
-        r = render(m, o, level, False, lambda s: None, group_by="combo")  # bookkeeping only: feeds COVERAGE/--dump-hidden below
+        if not sections_selected:
+            sink("  no section has a hit at this threshold - try -vv (adds MED) or -a (everything)")
+            sink("")
+        shown, ctx = set(), set()
+        for name in sections_selected:
+            rs = render_section(m, name, level, detail, color, sink)
+            shown |= rs["matched"]; ctx |= rs["context"]
+        # COVERAGE must describe what this view actually printed, not a different view's bookkeeping
+        # same accounting as render(): "shown" = rows at the threshold, context lines counted
+        # separately (they are still below the threshold, so they also stay in "hidden")
+        n_hidden = sum(1 for L in m.lines if not L.header and L.no not in shown)
+        r = dict(printed=shown, context=len(ctx - shown), hidden_level=n_hidden, hidden_filter=0)
         printed = r["printed"]
     elif legacy_full:
         qw_default = level == 1 and not filtered           # the plain default run: body itself IS the quick-wins view
@@ -1170,6 +1242,8 @@ examples
         sink("")
         overview_table(m, color, sink)
         sink("")
+        if not any(L.sev == 3 for L in m.lines if not L.header) and any(L.sev == 2 for L in m.lines if not L.header):
+            sink(col("warn", "  NOTE: no CRIT-tier hit in this log. --quick-wins (or -v) drills into the HIGH-tier leads."))
         sink("  NEXT: -s <#|name> = drill into a section (add -v for context+notes) | --quick-wins = auto-pick the "
              "CRIT ones | --list-sections | -a = full raw dump\n")
         r = render(m, o, level, False, lambda s: None, group_by="combo")  # bookkeeping only: feeds COVERAGE/--dump-hidden below
