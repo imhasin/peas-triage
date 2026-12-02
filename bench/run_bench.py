@@ -28,7 +28,7 @@ def workflows(log):
         'grep linPEAS 95% marker (red/yellow)': [l for l in raw if '1;31;103m' in l],
         'grep red + red/yellow': [l for l in raw if '1;31;103m' in l or '1;31m' in l],
         'grep keyword list': [l for l in raw if re.search(KEYWORDS, ANSI.sub('', l), re.I)],
-        'peas-triage (overview)': triage(log),
+        'peas-triage (overview)': triage(log, '--overview'),
         'peas-triage --quick-wins': triage(log, '--quick-wins'),
         'peas-triage --quick-wins -v': triage(log, '--quick-wins', '-v'),
         'peas-triage -s all -l 2 (CRIT+HIGH)': triage(log, '-s', '1,2,3,4,5,6,7,8', '-l', '2'),

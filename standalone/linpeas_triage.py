@@ -806,6 +806,7 @@ def auto_level(level, explicit, scope_lines):
     return level, None
 
 def view_label(o, level):
+    if getattr(o, "deep_default", False): return "default full depth"
     if o.all: return "-a"
     if o.verbose: return "-" + "v" * o.verbose
     if o.level: return "-l %d" % o.level
@@ -1120,9 +1121,16 @@ examples
                           "(same findings as a SysReptor/Obsidian-ready report, one heading per finding)")
     ap.add_argument("--json", action="store_true", help="shorthand for --format json")
     ap.add_argument("--report", action="store_true", help="shorthand for --format markdown (SysReptor/Obsidian-ready findings report)")
+    ap.add_argument("--overview", action="store_true",
+                     help="narrow: the compact one-row-per-section map instead of the default full-depth view")
     ap.add_argument("--encoding", help="force input encoding (e.g. cp437, utf-16)")
     ap.add_argument("--selftest", action="store_true", help="run the built-in self-test and exit")
     o = ap.parse_args(argv)
+    # Full depth by default: with no threshold/filter/--quick-wins/--overview given, show every section
+    # that has a CRIT/HIGH/MED hit with context + why/try notes (level 3). Flags only narrow or widen it.
+    o.deep_default = not (o.all or o.level or o.verbose or o.quick_wins or o.overview or o.cat or o.section or o.grep
+                          or o.toc or o.list_sections or o.selftest)
+    if o.deep_default: o.level = 3; o.verbose = 1
     if o.json: o.format = "json"
     if o.report: o.format = "markdown"
     if o.selftest: return selftest()
@@ -1200,6 +1208,8 @@ examples
         if not sections_selected:
             sink("  no section has a hit at this threshold - try -vv (adds MED) or -a (everything)")
             sink("")
+        if getattr(o, "deep_default", False):
+            sink(col("bold", "== OVERVIEW (every section, one row each; --overview shows only this) ==")); overview_table(m, color, sink); sink("")
         shown, ctx = set(), set()
         for name in sections_selected:
             rs = render_section(m, name, level, detail, color, sink)
