@@ -207,6 +207,8 @@ rule("hash", "any", "Credentials", 3, r"\$(?:1|2[abxy]|5|6|y)\$[./A-Za-z0-9$,=]{
 rule("passwd-hash", "linux", "Credentials", 3, r"^[a-z_][\w.-]*:(?!x:|\*:|!:|!!:|:)[^:\s]{8,}:\d+:\d+:", "hash stored inside /etc/passwd (or shadow line)", "crack it, or just overwrite if writable", "18.5")
 rule("privkey", "any", "Credentials", 3, r"-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED )?PRIVATE KEY-----", "private key material", "chmod 600; ssh -i; ssh2john if encrypted; try on every user/host", "18.5")
 rule("ssh-files", "linux", "Credentials", 2, r"(?i)\b(?:id_(?:rsa|dsa|ecdsa|ed25519)|authorized_keys)\b|\.pem\b|\.ppk\b|\.kdbx\b", "ssh keys / key stores", "readable id_rsa of another user? writable authorized_keys?", "18.5")
+rule("shadow-backup", "linux", "Credentials", 3, r"(?i)\b(?:shadow|passwd)[-._](?:bak|old|backup|save|orig|copy|dump)\b",
+     "backup of /etc/shadow (or /etc/passwd)", "often world-readable when /etc/shadow is not: unshadow + john/hashcat -m 1800 for the root hash", "18.5")
 rule("cred-files", "linux", "Credentials", 2, r"(?i)" + CRED_FILES, "known credential-bearing file", "cat it; reuse creds for su/ssh/db", "18.5")
 rule("pass-assign", "any", "Credentials", 1, r"(?i)(?:pass(?:word|wd)?|pwd|secret|api[_-]?key|token|auth[_-]?key)\s*[\"']?\s*[=:]\s*[\"']?[^\s\"',;]{3,}", "password-ish assignment", "try on su/ssh/services; spray against other users")
 rule("url-creds", "any", "Credentials", 2, r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[\w.-]+", "credentials embedded in URL", "reuse against the host and others")
@@ -485,6 +487,14 @@ def correlate_cron_writable(m):
                                "append a payload to %s and wait for the schedule (confirm the user with pspy)" % hits[0], "18.2"))
 
 
+# A version suffix on a binary name hides both its GTFOBins match and the fact that a pinned
+# version is often there precisely because it's a known-vulnerable build (classic: screen-4.5.0,
+# exim-4.*, chkrootkit). Strip a trailing -<ver> / <ver> so `screen-4.5.0` -> `screen`.
+_VERSUFFIX_RE = re.compile(r"[-_]?\d+(?:\.\d+)*[a-z]?$")
+def _strip_ver(name):
+    base = _VERSUFFIX_RE.sub("", name)
+    return base if base and base != name else name
+
 def special_linux(L):
     """SUID/SGID + sudo -l line parsing. returns [(sev, (id, why, hint, ref, cat))]"""
     out = []; t = L.clean; title = L.sec.title
@@ -492,19 +502,23 @@ def special_linux(L):
         paths = re.findall(r"(/[\w./+@-]+)", t)
         if paths:
             paths = re.findall(r"(/[\w./+@-]+)", t.split("--->")[0]) or paths
-            p = paths[-1]; b = os.path.basename(p)
+            p = paths[-1]; b = os.path.basename(p); bv = _strip_ver(b)
             if b in STD_SUID and p.startswith(STD_DIRS): out.append((0, ("suid-stock", "", "", "", "SUID/SGID")))   # stock SUID binary
             elif b in GTFO: out.append((3, ("suid-gtfo", "SUID/SGID binary with a GTFOBins entry: " + b, "GTFOBins -> SUID section (try ./%s -p / file read / shell escape)" % b, "18.3", "SUID/SGID")))
+            elif bv != b and bv in GTFO: out.append((3, ("suid-gtfo-ver", "version-named SUID binary (%s -> GTFOBins '%s'): a pinned version is often a known-vulnerable build" % (b, bv),
+                "GTFOBins -> SUID for %s; also searchsploit %s (the version in the name)" % (bv, b), "18.3", "SUID/SGID")))
             elif b == "pkexec": out.append((2, ("suid-pkexec", "pkexec SUID", "polkit version -> PwnKit CVE-2021-4034 / CVE-2021-3560", "18.3", "SUID/SGID")))
             elif not p.startswith(STD_DIRS): out.append((2, ("suid-odd", "SUID/SGID outside standard dirs (custom binary?)", "strings/ltrace/strace; PATH hijack on relative calls; look for known vuln", "18.3", "SUID/SGID")))
+            elif bv != b: out.append((2, ("suid-ver", "version-named SUID binary (%s): the version in the name is often a known-vulnerable build" % b, "searchsploit %s; strings it for the exact version" % b, "18.3", "SUID/SGID")))
             elif b not in STD_SUID: out.append((1, ("suid-unknown", "uncommon SUID/SGID binary in a standard dir", "compare with GTFOBins / distro default list", "18.3", "SUID/SGID")))
     if re.search(r"sudo", title, re.I):
         m = re.match(r"^\s*\(([^)]*)\)\s*((?:\w+:\s*)*)(.*)$", t)
         if m:
             out.append((2, ("sudo-rule", "sudo rule available to you", "can this exact command be abused? GTFOBins sudo; writable script?", "18.4", "Sudo")))
             for tok in re.findall(r"/[\w./+-]+", m.group(3)):
-                b = os.path.basename(tok)
+                b = os.path.basename(tok); bv = _strip_ver(b)
                 if b in GTFO: out.append((3, ("sudo-gtfo", "sudo-allowed binary with GTFOBins entry: " + b, "GTFOBins -> Sudo section for " + b, "18.4", "Sudo")))
+                elif bv != b and bv in GTFO: out.append((3, ("sudo-gtfo-ver", "sudo-allowed version-named binary (%s -> GTFOBins '%s')" % (b, bv), "GTFOBins -> Sudo for %s; searchsploit %s" % (bv, b), "18.4", "Sudo")))
     return out
 
 # ----------------------------------------------------------------------------
