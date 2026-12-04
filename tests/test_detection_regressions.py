@@ -48,7 +48,7 @@ CASES = [
      "uid=1000", "grp-docker", 2),
     ("grp-none", [HDR % "My user", "uid=1000(lowpriv) gid=1000(lowpriv) groups=1000(lowpriv)"],
      "uid=1000", None, 0),
-    # OSCP-solve lab: a version suffix hid the GTFOBins match and the "known-vuln build" signal.
+    # privesc lab: a version suffix hid the GTFOBins match and the "known-vuln build" signal.
     ("suid-version-gtfo", [HDR % "SUID - Check easy privesc, exploits and write perms",
                            "-rwsr-xr-x 1 root root 27K Dec  2 16:39 /usr/bin/screen-4.5.0  --->  GNU_Screen"],
      "screen-4.5.0", "suid-gtfo-ver", 3),
@@ -56,7 +56,7 @@ CASES = [
     ("suid-stock-still-stock", [HDR % "SUID - Check easy privesc, exploits and write perms",
                                 "-rwsr-xr-x 1 root root 68K Mar 14  2024 /usr/bin/passwd"],
      "/usr/bin/passwd", None, 0),
-    # OSCP-solve lab: a readable shadow backup is near-game-over, not a mid-tier cred file.
+    # privesc lab: a readable shadow backup is near-game-over, not a mid-tier cred file.
     ("shadow-backup-crit", [HDR % "Searching backup files", "-rw-r--r-- 1 root root 555 Dec  2 16:39 /var/backups/shadow.bak"],
      "/var/backups/shadow.bak", "shadow-backup", 3),
     # the distro's stock rotated /etc/shadow- (not a readable copy, no hashes for us) must stay quiet
