@@ -16,7 +16,7 @@ NO-DATA-LOSS GUARANTEE
 """
 import argparse, collections, io, json, os, re, sys
 
-__version__ = "2.0.0"  # standalone copies show this; installed builds use the git-derived version below
+__version__ = "2.1.0"  # standalone copies show this; installed builds use the git-derived version below
 try:
     from importlib.metadata import version as _pkg_version
     __version__ = _pkg_version("peas-triage")
@@ -331,7 +331,10 @@ def open_private(path):
     return io.open(fd, "w", encoding="utf-8")
 
 def read_input(path, encoding=None):
-    data = sys.stdin.buffer.read() if path == "-" else open(path, "rb").read()
+    if path == "-":
+        data = sys.stdin.buffer.read()
+    else:
+        with open(path, "rb") as f: data = f.read()
     if encoding: return data.decode(encoding, "replace")
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"): return data.decode("utf-16", "replace")   # PowerShell '>' output
     if data[:3] == b"\xef\xbb\xbf": data = data[3:]
@@ -1158,7 +1161,12 @@ examples
     filtered = bool(o.cat or o.section or o.grep)
     level = 4 if o.all else o.level or (min(4, 1 + o.verbose) if o.verbose else (4 if filtered else 1))
     color = o.color == "always" or (o.color == "auto" and sys.stdout.isatty())
-    text = read_input(o.file, o.encoding)
+    try:
+        text = read_input(o.file, o.encoding)
+    except OSError as e:
+        print("cannot read %s: %s" % (o.file, e.strerror or e), file=sys.stderr); return 2
+    except LookupError:
+        print("unknown --encoding %r" % o.encoding, file=sys.stderr); return 2
     if o.file.lower().endswith(".json") or text.lstrip()[:1] == "{":
         try: text = json_to_text(json.loads(text)); src = "peas2json JSON (derived data - raw log is more complete)"
         except ValueError: src = "text"

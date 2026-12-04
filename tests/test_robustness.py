@@ -135,3 +135,14 @@ def test_stdin_dash(monkeypatch):
     except SystemExit:
         pass
     assert "LINUX" in out.getvalue()
+
+
+def test_missing_file_and_bad_encoding_are_clean_errors(tmp_path, capsys):
+    from peas_triage import engine
+    assert engine.main([str(tmp_path / "nope.txt")]) == 2
+    err = capsys.readouterr().err
+    assert "cannot read" in err and "Traceback" not in err
+    f = tmp_path / "log.txt"
+    f.write_text("hello\n")
+    assert engine.main(["--encoding", "no-such-codec", str(f)]) == 2
+    assert "unknown --encoding" in capsys.readouterr().err

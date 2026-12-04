@@ -7,6 +7,8 @@ latest `vX.Y.Z` git tag (plus commits since); the standalone scripts carry the r
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-04
+
 ### Changed
 - **Readable `/etc/shadow` (or `/etc/passwd`) backups now rank CRIT, not HIGH.** A readable
   `shadow.bak`/`shadow.old`/`passwd.backup` is a near-game-over primitive (crack the root hash
@@ -19,6 +21,9 @@ latest `vX.Y.Z` git tag (plus commits since); the standalone scripts carry the r
   (`suid-gtfo-ver` / `sudo-gtfo-ver`), and a standard-dir SUID with a version suffix but no
   GTFOBins hit is flagged as a searchsploit lead (`suid-ver`). Found during a live-lab evaluation
   against public privesc writeups (`screen-4.5.0`, CVE-2017-5618).
+
+### Fixed
+- A missing input file or an unknown `--encoding` crashed with a traceback; both now print one line to stderr and exit 2.
 
 ## [2.0.0] - 2026-12-02
 
@@ -133,7 +138,8 @@ latest `vX.Y.Z` git tag (plus commits since); the standalone scripts carry the r
 - pipx package (`peas-triage` / `linpeas-triage` / `winpeas-triage`) plus single-file
   standalone scripts in `standalone/` for offline/air-gapped use.
 
-[Unreleased]: https://github.com/imhasin/peas-triage/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/imhasin/peas-triage/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/imhasin/peas-triage/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/imhasin/peas-triage/compare/v1.2.0...v2.0.0
 [1.2.0]: https://github.com/imhasin/peas-triage/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/imhasin/peas-triage/compare/v1.0.0...v1.1.0
