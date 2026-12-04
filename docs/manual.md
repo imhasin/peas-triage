@@ -89,6 +89,24 @@ $ peas-triage lin.txt -s cred -v
       ↳ password on a command line (cron / process / history) | try: reuse it: su <user>, ssh <user>@host, root, other services
 ```
 
+## Commands and input
+
+| Command | Same as |
+|---|---|
+| `peas-triage` | auto-detects Linux or Windows from the log (override with `-m`) |
+| `linpeas-triage` | `peas-triage -m linux` |
+| `winpeas-triage` | `peas-triage -m windows` |
+
+The standalone scripts in `standalone/` behave the same way: `peas_triage.py` is the full tool, `linpeas_triage.py` and `winpeas_triage.py` pin `-m linux` / `-m windows`. All three are generated from `src/peas_triage/engine.py`.
+
+Input handling:
+
+- `file` is required, except with `--selftest`, `--list-categories` and `--list-sections`, which need no input.
+- `-` reads stdin (`cat lin.txt | peas-triage - --quick-wins`).
+- Encoding is detected automatically: UTF-8 (BOM stripped), UTF-16 with a BOM, and BOM-less UTF-16-LE as written by PowerShell redirection. `--encoding` forces one (for example `cp437`).
+- A path ending in `.json`, or content starting with `{`, is read as `peas2json` output and re-synthesised into text; the header line then reports the source as derived data.
+- If the log has no colour codes, a note says severity comes from the built-in rules only.
+
 ## Option reference
 
 | Flag | Argument | Effect |
@@ -118,6 +136,25 @@ $ peas-triage lin.txt -s cred -v
 | `--report` | — | shorthand for `--format markdown` |
 | `--encoding` | `ENC` | force input encoding (e.g. `cp437`, `utf-16`) |
 | `--selftest` | — | run the built-in self-test and exit |
+
+## Output notes
+
+- `--format json` and `--format markdown` (and their `--json` / `--report` aliases) print the findings and return immediately. In that mode `--out-dir` and `--dump-hidden` are not written; use a text run for those.
+- `--out-dir DIR` creates `DIR` (mode `0700`) and writes `level1.txt` to `level4.txt` (the text view at each level), `full_by_section.txt` (level 4 in original section order), `findings.json` and `report.md`. The last two cover every content line. A confirmation goes to stderr.
+- `--dump-hidden FILE` writes one tab-separated line per hidden line: `L<number>`, `[severity]`, section title, text. Files are created `0600`.
+- `--color auto` colours only when stdout is a terminal; `--color always` keeps colours through a pipe.
+- `-l` and `-v` set the same threshold, and `-a` overrides both. With `--cat`, `--section` or `--grep` and no `-l`/`-v`, the level defaults to 4 so the filter searches everything.
+- With `--list-sections`, `-m auto` lists the Linux sections; add `-m windows` for the Windows set. `--list-categories` takes precedence if both are given.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Normal run, including when nothing is flagged; `--toc`, `--list-sections`, `--list-categories` and the JSON/Markdown formats. |
+| 1 | `--selftest` found a failure. (An unreadable input file raises a Python error and also exits 1.) |
+| 2 | Bad usage (no input file, bad flag value), `-s` matched no section (the valid choices are printed), or the integrity check failed. |
+
+There are no environment variables or config files.
 
 ## Levels
 
