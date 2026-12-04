@@ -18,7 +18,7 @@ latest `vX.Y.Z` git tag (plus commits since); the standalone scripts carry the r
   known-vulnerable build" signal; the name is now version-stripped before the GTFOBins check
   (`suid-gtfo-ver` / `sudo-gtfo-ver`), and a standard-dir SUID with a version suffix but no
   GTFOBins hit is flagged as a searchsploit lead (`suid-ver`). Found during a live-lab evaluation
-  against OSCP-style privesc writeups (`screen-4.5.0`, CVE-2017-5618).
+  against public privesc writeups (`screen-4.5.0`, CVE-2017-5618).
 
 ## [2.0.0] - 2026-12-02
 
