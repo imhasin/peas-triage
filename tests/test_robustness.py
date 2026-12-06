@@ -146,3 +146,18 @@ def test_missing_file_and_bad_encoding_are_clean_errors(tmp_path, capsys):
     f.write_text("hello\n")
     assert engine.main(["--encoding", "no-such-codec", str(f)]) == 2
     assert "unknown --encoding" in capsys.readouterr().err
+
+
+def test_non_object_json_roots_do_not_crash():
+    for data in (b"[1, 2]", b'{"a": [1]}', b'{"x": {"lines": 5, "sections": []}}', b"[" * 100000):
+        out, code = run_file(data, "--color", "never")
+        assert code in (0, None)
+
+
+def test_whitespace_heavy_headers_are_linear():
+    import time
+    big = "═══╣" + " " * 200000 + "x\n╔══╣" + " " * 200000 + "y\n"
+    t = time.time()
+    out, code = run_file(big.encode(), "--color", "never")
+    assert code in (0, None)
+    assert time.time() - t < 20

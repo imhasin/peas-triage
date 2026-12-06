@@ -50,8 +50,9 @@ SGR = re.compile(r"\x1b\[([0-9;]*)m")
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")   # C0 + DEL + C1 (0x9b = 8-bit CSI)
 MAX_MATCH_LEN = 8192                                     # rule regexes only look at the first 8 KiB of a line (bounds worst-case regex cost)
 
-HDR_RE = re.compile(r"^\s*[╔É][═Í]{2,}[╣¹]\s*(.*?)\s*$")
-CHAP_RE = re.compile(r"^\s*[═Í]{3,}[╣¹]\s*(.+?)\s*[╠Ì]\s*[═Í]{3,}\s*$")
+# group(1) of both is stripped by the caller: lazy "(.*?)\s*" next to other \s* is cubic on whitespace-heavy lines
+HDR_RE = re.compile(r"^\s*[╔É][═Í]{2,}[╣¹](.*)$")
+CHAP_RE = re.compile(r"^\s*[═Í]{3,}[╣¹]([^╠Ì]+)[╠Ì]\s*[═Í]{3,}\s*$")
 BOXTOP_RE = re.compile(r"^\s*╔═{3,}╗\s*$")
 NEG_RE = re.compile(r"(?i)\bnot vulnerable\b|\bnot affected\b|\bnot found\b|is not in the known|not in the known [^\n]*range|\.{3,}\s*(?:no|none|false)\s*$")
 NOISE_RE = re.compile(r"(?i)/(?:etc/ssl/certs|etc/pki|usr/share/ca-certificates)/|snakeoil|dont compress|\.bash_history\s*->\s*/dev/null|sed -E s,socat")
@@ -388,17 +389,17 @@ def parse(text, mode):
     rules = [x for x in R if x["os"] in ("any", mode)]
     sec = Section(0, "(preamble: before first section)", "", "preamble"); m.sections.append(sec)
     chapter = ""; n = len(parsed)
-    have_headers = any(HDR_RE.match(p[1]) for p in parsed)
+    have_headers = any(HDR_RE.match(p[1][:MAX_MATCH_LEN]) for p in parsed)
     for i, (raw, clean, csev, hl, has) in enumerate(parsed):
         L = Line(); L.no = i + 1; L.raw = raw; L.clean = clean; L.hl = hl; L.has_ansi = has
         L.notes = []; L.tags = []; L.header = False; L.cat = None; L.rule_id = None; L.hit_at = None
-        hm = HDR_RE.match(clean); cm = CHAP_RE.match(clean)
-        nxt = parsed[i + 1][1] if i + 1 < n else ""
+        hm = HDR_RE.match(clean[:MAX_MATCH_LEN]); cm = CHAP_RE.match(clean[:MAX_MATCH_LEN])
+        nxt = parsed[i + 1][1][:MAX_MATCH_LEN] if i + 1 < n else ""
         if hm:
-            sec = Section(len(m.sections), hm.group(1) or "(untitled)", chapter); m.sections.append(sec); L.header = True; sec.header = L
+            sec = Section(len(m.sections), hm.group(1).strip() or "(untitled)", chapter); m.sections.append(sec); L.header = True; sec.header = L
         elif cm or (BOXTOP_RE.match(clean) and CHAP_RE.match(nxt)):
-            if cm: chapter = cm.group(1)
-            else: chapter = CHAP_RE.match(nxt).group(1)
+            if cm: chapter = cm.group(1).strip()
+            else: chapter = CHAP_RE.match(nxt).group(1).strip()
             sec = Section(len(m.sections), chapter, chapter, "chapter"); m.sections.append(sec)
         L.sec = sec; sec.lines.append(L); m.lines.append(L)
         L.sev = 0 if (L.header or LEGEND_RE.match(clean) or (have_headers and sec.kind == "preamble")) else csev
@@ -1167,7 +1168,7 @@ examples
         print("unknown --encoding %r" % o.encoding, file=sys.stderr); return 2
     if o.file.lower().endswith(".json") or text.lstrip()[:1] == "{":
         try: text = json_to_text(json.loads(text)); src = "peas2json JSON (derived data - raw log is more complete)"
-        except ValueError: src = "text"
+        except (ValueError, AttributeError, TypeError, RecursionError): src = "text"   # hostile/odd JSON shape: treat as plain text
     else: src = "raw text/ANSI"
     mode = o.mode if o.mode != "auto" else detect_mode(text)
     target = resolve_target(o.file, text)
