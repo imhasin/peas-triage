@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=64", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "peas-triage"
+dynamic = ["version"]
+description = "Triage/reader for saved linPEAS / winPEAS output: quick-wins first, nothing dropped. Offline, stdlib only."
+readme = "README.md"
+requires-python = ">=3.6"
+license = "MIT"
+authors = [{ name = "Neel" }]
+keywords = ["linpeas", "winpeas", "privesc", "pentest", "security"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "pytest-cov>=4"]
+
+[project.urls]
+Homepage = "https://github.com/imhasin/peas-triage"
+
+[project.scripts]
+peas-triage = "peas_triage.engine:main"
+linpeas-triage = "peas_triage.engine:run_linux"
+winpeas-triage = "peas_triage.engine:run_windows"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+peas_triage = ["samples/*.txt"]
+
+# Version comes from git: tag vX.Y.Z = release, every commit after it builds as
+# X.Y.(Z+1).devN+g<hash>, so each push is a new version and `pipx upgrade`
+# both reinstalls and reports it. Fallback is for builds without git metadata
+# (e.g. a GitHub source zip).
+[tool.setuptools_scm]
+fallback_version = "0.0.0+unknown"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long-running (large-input) tests"]

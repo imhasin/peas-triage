@@ -1,0 +1,38 @@
+[1;32mADVISORY: winpeas should be used for authorized security testing only[0m
+
+                     ╔═════════╗
+═════════════════════╣ System Information ╠═════════════════════
+                     ╚═════════╝
+[1;32m╔══════════╣ Basic System Information[0m
+OS Name: Microsoft Windows 10 Pro
+OS Version: 10.0.19042 Build 19042
+                     ╔═════════╗
+═════════════════════╣ Users Information ╠═════════════════════
+                     ╚═════════╝
+[1;32m╔══════════╣ Current Token privileges[0m
+SeShutdownPrivilege: SE_PRIVILEGE_ENABLED_BY_DEFAULT
+[1;31mSeImpersonatePrivilege: SE_PRIVILEGE_ENABLED[0m
+SeChangeNotifyPrivilege: SE_PRIVILEGE_ENABLED
+                     ╔═════════╗
+═════════════════════╣ Services Information ╠═════════════════════
+                     ╚═════════╝
+[1;32m╔══════════╣ Interesting Services -non Microsoft-[0m
+VulnSvc(Vendor Ltd)[C:\Program Files\Vendor App\svc.exe] - Auto - Running - No quotes and Space detected
+    Everyone [AllAccess]
+    BUILTIN\Users [WriteData/CreateFiles]
+[1;32m╔══════════╣ Checking write permissions in PATH folders (DLL Hijacking)[0m
+C:\Python27 (Authenticated Users [WriteData/CreateFiles])
+                     ╔═════════╗
+═════════════════════╣ Windows Credentials ╠═════════════════════
+                     ╚═════════╝
+[1;32m╔══════════╣ Looking for AutoLogon credentials[0m
+DefaultUserName: svc_backup
+DefaultPassword: P@ssw0rd123
+[1;32m╔══════════╣ Checking AlwaysInstallElevated[0m
+[1;31;103mAlwaysInstallElevated set to 1 in HKLM![0m
+                     ╔═════════╗
+═════════════════════╣ Network Information ╠═════════════════════
+                     ╚═════════╝
+[1;32m╔══════════╣ Current TCP Listening Ports[0m
+TCP 127.0.0.1 8080 0.0.0.0 0 Listening 4321 java
+TCP 0.0.0.0 445 0.0.0.0 0 Listening 4
